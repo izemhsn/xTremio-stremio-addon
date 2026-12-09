@@ -26,7 +26,8 @@ const {
     encodeHlsTarget,
     decodeHlsTarget,
     signHlsTarget,
-    hlsPrefixVerdict
+    hlsPrefixVerdict,
+    HLS_SIGNATURE_TTL_MS
 } = require('./support/internals.js');
 
 const realFetch = global.fetch;
@@ -166,6 +167,22 @@ function providerHandler(req, res) {
             `${providerBase}/hls/${creds}/seg1.ts`,
             '#EXTINF:8.000,',
             'http://foreign-cdn.example.net/seg9.ts',
+            ''
+        ].join('\n'));
+    }
+
+    // A movie served as HLS: a complete (VOD) playlist, which a player fetches
+    // once and then plays from for the length of the film.
+    if (req.url === `/movie/${creds}/20.m3u8`) {
+        return sendPlaylist([
+            '#EXTM3U',
+            '#EXT-X-PLAYLIST-TYPE:VOD',
+            '#EXT-X-TARGETDURATION:8',
+            '#EXTINF:8.000,',
+            `${providerBase}/hls/${creds}/seg1.ts`,
+            '#EXTINF:8.000,',
+            `${providerBase}/hls/${creds}/seg9.ts`,
+            '#EXT-X-ENDLIST',
             ''
         ].join('\n'));
     }
@@ -458,6 +475,55 @@ test('the .m3u8 proxy rewrites the playlist so no credentials reach the player',
     expect(body, 'body reaches its final line').toMatch(/seg2\.ts|\/proxy\/hls\?u=[^\n]*\n?$/);
     expect(body.trimEnd().split('\n').length === 8, `all 8 lines present:\n${body}`).toBeTruthy();
     expect(res.headers.get('content-length')).toBe(String(Buffer.byteLength(body)));
+});
+
+// --- how long a rewritten link lives ----------------------------------------
+//
+// A link only needs the short HLS_SIGNATURE_TTL_MS when the player reloads the
+// playlist it came from, which gives it fresh links. A live media playlist is
+// reloaded every few seconds. A master playlist is fetched once, and the player
+// then keeps reloading the variant link it got from it; a VOD playlist is
+// fetched once and played for the length of the film. Links from those used to
+// die after an hour, stopping playback mid-stream.
+
+// Every rewritten link, whether it is a whole line or inside a URI="..." attribute.
+const linksIn = (body) => body.match(/http:\/\/[^\s"]*\/proxy\/hls\?[^\s"]*/g) || [];
+// A link checked as if it were requested this long after it was made, the way
+// the /proxy/hls route checks it.
+const validAfter = (link, ms) => {
+    const q = new URL(link).searchParams;
+    return decodeHlsTarget(q.get('u'), q.get('s'), q.get('e'), CFG, Date.now() + ms) !== null;
+};
+const PAST_SHORT_TTL = HLS_SIGNATURE_TTL_MS + 60 * 1000;
+
+test('a variant link from a master playlist outlives the short link lifetime', async () => {
+    const res = await get('/proxy/live/7.m3u8');
+    expect(res.status).toBe(200);
+    const [variant] = linksIn(await res.text());
+    expect(variant, 'the variant was rewritten').toBeTruthy();
+    expect(validAfter(variant, PAST_SHORT_TTL), 'variant link still valid after the short TTL').toBe(true);
+});
+
+test('segment links from a VOD playlist outlive the short link lifetime', async () => {
+    const res = await get('/proxy/movie/20.m3u8');
+    expect(res.status).toBe(200);
+    const links = linksIn(await res.text());
+    expect(links.length).toBe(2);
+    for (const link of links) {
+        expect(validAfter(link, PAST_SHORT_TTL), 'VOD segment link still valid after the short TTL').toBe(true);
+    }
+});
+
+test('segment links from a live media playlist still expire after the short lifetime', async () => {
+    // The player reloads a live playlist and gets new links, so these keep the
+    // short lifetime: a leaked link stops working within the hour.
+    const res = await get('/proxy/live/5.m3u8');
+    const links = linksIn(await res.text());
+    expect(links.length).toBe(3);
+    for (const link of links) {
+        expect(validAfter(link, HLS_SIGNATURE_TTL_MS - 60 * 1000)).toBe(true);
+        expect(validAfter(link, PAST_SHORT_TTL)).toBe(false);
+    }
 });
 
 test('a byte relay asks upstream for an unencoded body', async () => {

@@ -24,7 +24,20 @@ const {
 // GCM associated data both cover the config token and an expiry, so a link is
 // bound to one account and dies. None of the signed fields can contain a `:`, so
 // concatenating them is unambiguous.
+//
+// Two lifetimes, because players hold links in two ways. A segment in a live
+// media playlist only needs to last until the next reload, which brings a fresh
+// link, so it gets the short one. A link the player keeps without reloading its
+// parent needs to last the whole viewing: a variant playlist named by a master
+// playlist (fetched once, then the variant is reloaded for as long as the
+// channel plays), and every link in a complete VOD playlist (fetched once, then
+// played for the length of the film). Those get the long one; with the short
+// one, playback stopped after an hour.
 const HLS_SIGNATURE_TTL_MS = Math.max(60 * 1000, Number(process.env.HLS_SIGNATURE_TTL_MS) || 60 * 60 * 1000);
+const HLS_LONG_SIGNATURE_TTL_MS = Math.max(
+    HLS_SIGNATURE_TTL_MS,
+    Number(process.env.HLS_LONG_SIGNATURE_TTL_MS) || 24 * 60 * 60 * 1000
+);
 
 function signHlsTarget(payload, configToken = '', expiresAt = 0) {
     return crypto.createHmac('sha256', HLS_MAC_KEY)
@@ -49,8 +62,8 @@ function hlsTargetAad(configToken, expiresAt) {
 const HLS_KIND_PLAYLIST = 'p';
 const HLS_KIND_SEGMENT = 's';
 
-function encodeHlsTarget(absoluteUrl, configToken = '', now = Date.now(), playlist = false) {
-    const expiresAt = now + HLS_SIGNATURE_TTL_MS;
+function encodeHlsTarget(absoluteUrl, configToken = '', now = Date.now(), playlist = false, longLived = false) {
+    const expiresAt = now + (longLived ? HLS_LONG_SIGNATURE_TTL_MS : HLS_SIGNATURE_TTL_MS);
     const iv = crypto.randomBytes(GCM_IV_BYTES);
     const cipher = crypto.createCipheriv('aes-256-gcm', HLS_ENC_KEY, iv);
     cipher.setAAD(hlsTargetAad(configToken, String(expiresAt)));
@@ -178,13 +191,24 @@ const HLS_URI_ATTR = /URI="([^"]*)"/gi;
 const HLS_PLAYLIST_URI_TAGS = /^#EXT-X-(MEDIA|I-FRAME-STREAM-INF|RENDITION-REPORT)[:\s]/i;
 const HLS_STREAM_INF_TAG = /^#EXT-X-STREAM-INF[:\s]/i;
 
+// A complete playlist: the player fetches it once and never reloads it, so the
+// links in it must last the whole film. ENDLIST says no more segments will be
+// added; PLAYLIST-TYPE:VOD says the playlist will never change.
+const HLS_COMPLETE_PLAYLIST = /^\s*#EXT-X-(ENDLIST|PLAYLIST-TYPE:VOD)\b/im;
+
 // `toProxyUrl` maps one absolute upstream URL to a URL on this server.
 // Anything that will not resolve, or is not http(s), is left untouched rather
 // than dropped: a malformed line is the provider's business, and removing it
 // would silently corrupt the playlist.
 // `toProxyUrl` may be async — the mapper used in production resolves DNS to
 // check the target before signing it — so this is async throughout.
+//
+// `toProxyUrl(url, playlist, { longLived })`: `playlist` says the target is a
+// nested playlist; `longLived` says the player will keep the link without
+// reloading this playlist, so it needs the long lifetime (see
+// HLS_LONG_SIGNATURE_TTL_MS).
 async function rewriteHlsPlaylist(text, baseUrl, toProxyUrl, { deadline = null } = {}) {
+    const complete = HLS_COMPLETE_PLAYLIST.test(text);
     const mapUri = async (raw, playlist) => {
         // Checked here rather than around the whole pass because this is the only
         // point that awaits: a timer cannot interrupt an await chain, so the loop
@@ -205,7 +229,9 @@ async function rewriteHlsPlaylist(text, baseUrl, toProxyUrl, { deadline = null }
             return null;
         }
         if (!['http:', 'https:'].includes(absolute.protocol)) return null;
-        const mapped = await toProxyUrl(absolute.toString(), Boolean(playlist));
+        const mapped = await toProxyUrl(absolute.toString(), Boolean(playlist), {
+            longLived: Boolean(playlist) || complete
+        });
         if (mapped) return mapped;
         // The mapper refused this target. Leaving the line would hand the player
         // the provider's credential-bearing URL, and dropping it is unsafe (a
@@ -273,6 +299,7 @@ async function rewriteHlsPlaylist(text, baseUrl, toProxyUrl, { deadline = null }
 
 module.exports = {
     HLS_SIGNATURE_TTL_MS,
+    HLS_LONG_SIGNATURE_TTL_MS,
     HLS_SNIFF_BYTES,
     HLS_BODY_PREFIX,
     MAX_PLAYLIST_BYTES,

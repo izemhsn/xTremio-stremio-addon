@@ -544,7 +544,7 @@ function makeHlsProxyMapper(base, configToken, allowedOrigins) {
     const seen = new Set();
     let warned = false;
     let refusedOrigin = false;
-    return async (absolute, playlist = false) => {
+    return async (absolute, playlist = false, { longLived = false } = {}) => {
         let url;
         try {
             url = new URL(absolute);
@@ -584,7 +584,7 @@ function makeHlsProxyMapper(base, configToken, allowedOrigins) {
 
         if (!await vetHlsOrigin(absolute, origin)) return null;
 
-        const { u, s, e } = encodeHlsTarget(absolute, configToken, Date.now(), playlist);
+        const { u, s, e } = encodeHlsTarget(absolute, configToken, Date.now(), playlist, longLived);
         return `${base}/${configToken}/proxy/hls?u=${u}&s=${s}&e=${e}`;
     };
 }

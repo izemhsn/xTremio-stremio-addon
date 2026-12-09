@@ -308,7 +308,8 @@ Times are in milliseconds (1000 = 1 second).
 |---|---|---|
 | `XTREMIO_CONFIG_SECRET` | *(not set)* | Another name for `CONFIG_SECRET`. Used only when `CONFIG_SECRET` is not set. |
 | `CONFIG_SECRET_PREVIOUS` | *(not set)* | Your old secret while you change to a new one. See [Changing the secret](#what-is-config_secret). |
-| `HLS_SIGNATURE_TTL_MS` | `3600000` | How long a live-stream (HLS) link made by the addon stays valid. New links are made every time the player reloads the playlist. |
+| `HLS_SIGNATURE_TTL_MS` | `3600000` | How long a segment link in a live HLS playlist made by the addon stays valid. The player gets new links every time it reloads the playlist. |
+| `HLS_LONG_SIGNATURE_TTL_MS` | `86400000` | How long an HLS link stays valid when the player keeps it without reloading the playlist it came from: the quality versions listed in a master playlist, and every link in a movie or episode playlist. Playback that runs longer than this stops. Never shorter than `HLS_SIGNATURE_TTL_MS`. |
 
 **Limits**
 
