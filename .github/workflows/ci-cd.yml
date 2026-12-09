@@ -11,6 +11,11 @@
 # How to release:
 #   npm version minor
 #   git push --follow-tags
+#
+# Every action is pinned to a commit SHA, with its version in a comment, so a
+# retagged release cannot change what CI runs. To update one, take the commit of
+# the new release tag (`git ls-remote --tags https://github.com/<owner>/<repo>`)
+# and replace both the SHA and the comment.
 
 name: CI/CD
 
@@ -35,10 +40,10 @@ jobs:
         node: ['22', '24']
     steps:
       - name: Get the code
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Install Node ${{ matrix.node }}
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ matrix.node }}
           cache: npm
@@ -58,7 +63,7 @@ jobs:
       packages: write   # allows pushing the image to ghcr.io
     steps:
       - name: Get the code
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       # The version in package.json is the one Stremio shows, so a tag that
       # disagrees with it would publish an image reporting the wrong version.
@@ -74,14 +79,14 @@ jobs:
       # QEMU and Buildx let this runner build the arm64 image (Raspberry Pi and
       # other ARM boards) next to the usual amd64 one.
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Log in to ghcr.io
         if: github.ref_type == 'tag'
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -92,7 +97,7 @@ jobs:
       # can be something like "7/merge" (pull requests), which is not a valid
       # Docker tag, so those builds get a fixed local tag instead.
       - name: Build the Docker image (and publish it for a version tag)
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           platforms: linux/amd64,linux/arm64

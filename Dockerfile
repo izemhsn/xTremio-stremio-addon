@@ -6,7 +6,10 @@
 # More in the "Option 2: Docker" section of README.md.
 
 # Start from the official Node.js image ("alpine" = small Linux).
-FROM node:24-alpine
+# Pinned to an exact version and digest, so every build uses the same base.
+# To update: pick the new tag on Docker Hub, then replace both the tag and the
+# sha256 digest (`docker buildx imagetools inspect node:<tag>` prints it).
+FROM node:24.24.0-alpine3.25@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4
 
 # Show this GitHub repo as the image's source on ghcr.io.
 LABEL org.opencontainers.image.source=https://github.com/izemhsn/xTremio-stremio-addon
