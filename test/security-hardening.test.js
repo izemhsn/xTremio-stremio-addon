@@ -179,6 +179,32 @@ test('a production boot with a weak secret exits rather than serving', () => {
     expect(output, 'it must not have bound a port').not.toMatch(/Addon running at/);
 });
 
+test('a boot on a port already in use reports only the error, not "Addon running"', async () => {
+    // Express 5's app.listen also hands a listen error to its callback, which
+    // printed the success lines just before the real error.
+    const blocker = require('node:net').createServer();
+    await new Promise(resolve => blocker.listen(0, '127.0.0.1', resolve));
+    const port = String(blocker.address().port);
+    let code = 0;
+    let output = '';
+    try {
+        output = execFileSync(process.execPath, [INDEX], {
+            env: { ...process.env, PORT: port, HOST: '127.0.0.1', CONFIG_SECRET: 'x'.repeat(48) },
+            encoding: 'utf8',
+            stdio: 'pipe',
+            timeout: 20000
+        });
+    } catch (e) {
+        code = e.status;
+        output = (e.stdout || '') + (e.stderr || '');
+    } finally {
+        await new Promise(resolve => blocker.close(resolve));
+    }
+    expect(code).toBe(1);
+    expect(output).toMatch(/already in use/);
+    expect(output, 'it never started').not.toMatch(/Addon running at/);
+});
+
 // --- L7 (later audit): an install link built from an unpinned Host ----------
 //
 // With PUBLIC_URL unset the install link /configure hands out is built from the
