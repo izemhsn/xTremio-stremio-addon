@@ -105,6 +105,37 @@ function providerHandler(req, res) {
         return res.end(body);
     }
 
+    // The same misbehaviour, answered as a 206 because the player sent a Range
+    // (players range-request .ts paths). Neither the path nor the content type
+    // says "playlist", so the 206 refusal for known playlists does not apply.
+    if (req.url === `/live/${creds}/15.ts`) {
+        const body = [
+            '#EXTM3U',
+            '#EXTINF:8.000,',
+            `${providerBase}/hls/${creds}/seg1.ts`,
+            ''
+        ].join('\n');
+        const len = Buffer.byteLength(body);
+        res.writeHead(206, {
+            'Content-Type': 'text/plain',
+            'Content-Range': `bytes 0-${len - 1}/${len}`,
+            'Content-Length': len
+        });
+        return res.end(body);
+    }
+
+    // A real ranged answer for a transport stream: what most 206s on this
+    // route look like, and what the playlist sniff must let through intact.
+    if (req.url === `/live/${creds}/16.ts`) {
+        const part = Buffer.from([0x47, 0x40, 0x11, 0x10, 0x00, 0x42, 0xf0, 0x25]);
+        res.writeHead(206, {
+            'Content-Type': 'video/mp2t',
+            'Content-Range': `bytes 188-195/100000`,
+            'Content-Length': part.length
+        });
+        return res.end(part);
+    }
+
     // A body shorter than the sniff window, which therefore ends inside it. The
     // relay has to send exactly these bytes and finish, not wait for more.
     if (req.url === `/live/${creds}/14.ts`) {
@@ -817,6 +848,26 @@ test('a playlist served on a .ts path is refused, not relayed', async () => {
     expect(body, `password leaked in a relayed body:\n${body}`).not.toContain(PASSWORD);
     expect(body, 'username leaked in a relayed body').not.toContain(USERNAME);
     expect(res.status).toBe(502);
+});
+
+test('a playlist served as a 206 on a .ts path is refused, not relayed', async () => {
+    // The sniff used to run on 200 responses only, so a player's Range request
+    // turned the same disclosure back on.
+    const res = await realFetch(`${base}/${CFG}/proxy/live/15.ts`, { headers: { Range: 'bytes=0-' } });
+    const body = await res.text();
+
+    expect(body, `password leaked in a relayed body:\n${body}`).not.toContain(PASSWORD);
+    expect(body, 'username leaked in a relayed body').not.toContain(USERNAME);
+    expect(res.status).toBe(502);
+});
+
+test('a real 206 segment is still relayed byte for byte', async () => {
+    const res = await realFetch(`${base}/${CFG}/proxy/live/16.ts`, { headers: { Range: 'bytes=188-195' } });
+    const bytes = Buffer.from(await res.arrayBuffer());
+
+    expect(res.status).toBe(206);
+    expect(res.headers.get('content-range')).toBe('bytes 188-195/100000');
+    expect([...bytes]).toStrictEqual([0x47, 0x40, 0x11, 0x10, 0x00, 0x42, 0xf0, 0x25]);
 });
 
 test('the sniff decides at the first byte that rules a playlist out', () => {

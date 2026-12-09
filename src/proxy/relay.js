@@ -419,8 +419,12 @@ async function streamToClient(ctx, { upstream, contentType, mapper, sentRange, s
     // before reading it, because the alternative here is a video that must
     // stream and keep its Range support. A provider serving a playlist on a
     // segment path is misbehaving, and a 502 says so without leaking anything.
+    //
+    // 206 too, not only 200: players range-request segment paths, so a playlist
+    // there usually comes back as a 206 starting at byte 0.
     let sniffed = null;
-    if (!mapper && req.method !== 'HEAD' && upstream.status === 200 && upstream.body) {
+    const hasBody = upstream.status === 200 || upstream.status === 206;
+    if (!mapper && req.method !== 'HEAD' && hasBody && upstream.body) {
         const stream = Readable.fromWeb(upstream.body);
         try {
             sniffed = { stream, ...await sniffPlaylistStart(stream) };
