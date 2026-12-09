@@ -18,7 +18,25 @@ const HOST = process.env.HOST || '0.0.0.0';
 // the *shape* of the Host header, so any hostname an attacker controls and points
 // at this instance mints install links carrying that hostname —
 // warnOnUnpinnedBaseUrl says so at boot in production.
-const PUBLIC_URL = process.env.PUBLIC_URL ? normalizeUrl(process.env.PUBLIC_URL) : null;
+//
+// A blank value counts as unset, and a value that is not a usable http(s) URL
+// is ignored with a warning: it would otherwise crash the server at startup or
+// go into every install link as is.
+function parsePublicUrl(raw, log = console) {
+    if (raw === undefined || raw === '') return null; // not set
+    const value = String(raw).trim();
+    // normalizeUrl throws on a blank value and adds http:// when there is no scheme.
+    const normalized = value ? normalizeUrl(value) : '';
+    if (!normalized || !URL.canParse(normalized) || !new URL(normalized).hostname) {
+        log.warn(
+            `[config] PUBLIC_URL ${JSON.stringify(raw)} is not a valid http(s) URL; ignoring it ` +
+            'and building install links from the request Host.'
+        );
+        return null;
+    }
+    return normalized;
+}
+const PUBLIC_URL = parsePublicUrl(process.env.PUBLIC_URL);
 
 // Called once at startup. With PUBLIC_URL unset, install links are built from
 // the request's Host header. Whoever controls a hostname pointed at this

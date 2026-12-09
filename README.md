@@ -289,7 +289,7 @@ To set one just for a single run: `PORT=4000 npm start` (in PowerShell:
 |---|---|---|
 | `CONFIG_SECRET` | random at each start | The key that encrypts install links and live-stream links. **Required in production.** At least 32 characters. |
 | `NODE_ENV` | *(not set)* | Set to `production` on a server. The addon then refuses to start without a valid `CONFIG_SECRET`. |
-| `PUBLIC_URL` | taken from each request | Your public address, like `https://xtremio.example.com`. Used to build install links. |
+| `PUBLIC_URL` | taken from each request | Your public address, like `https://xtremio.example.com`. Used to build install links. A blank or invalid value is ignored, with a warning in the log. |
 | `TRUST_PROXY` | `false` | How many reverse proxies are in front of the addon (`true` means one). |
 | `PORT` | `3000` | The port the addon listens on. |
 | `HOST` | `0.0.0.0` | The network address to listen on (`0.0.0.0` means all). |

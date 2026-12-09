@@ -255,6 +255,27 @@ test('a production boot without PUBLIC_URL warns and still serves', () => {
     expect(output, 'it warned and carried on').toMatch(/Addon running at/);
 });
 
+test('a blank or malformed PUBLIC_URL is ignored with a warning, not fatal', () => {
+    // A blank value (an empty-but-quoted entry in a compose file) used to throw
+    // at module load, and a malformed one went into every install link as is.
+    for (const value of ['   ', 'http://bad host']) {
+        let output = '';
+        try {
+            output = execFileSync(process.execPath, [INDEX], {
+                env: { ...process.env, PUBLIC_URL: value, CONFIG_SECRET: 'x'.repeat(48), PORT: '0', HOST: '127.0.0.1' },
+                encoding: 'utf8',
+                stdio: 'pipe',
+                timeout: 3000
+            });
+        } catch (e) {
+            output = (e.stdout || '') + (e.stderr || '');
+            expect(e.status, `PUBLIC_URL=${JSON.stringify(value)} must not stop the server:\n${output}`).not.toBe(1);
+        }
+        expect(output, JSON.stringify(value)).toMatch(/PUBLIC_URL .* is not a valid http\(s\) URL/);
+        expect(output, JSON.stringify(value)).toMatch(/Addon running at/);
+    }
+});
+
 // --- L9: CORS scope --------------------------------------------------------
 
 test('the addon protocol keeps its wildcard, the rest does not', () => {
