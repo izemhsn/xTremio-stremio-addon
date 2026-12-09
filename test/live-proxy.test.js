@@ -327,6 +327,23 @@ test('blank lines and CRLF endings are preserved', async () => {
     expect(out, 'blank line kept').toContain('\r\n\r\n');
 });
 
+test('a byte-order mark or leading spaces before a tag do not turn it into a URI line', async () => {
+    // HLS_BODY_PREFIX accepts a BOM and whitespace before #EXTM3U because real
+    // panels send both. The rewrite must agree: treating `﻿#EXTM3U` as a
+    // relative URI replaced the header with a proxy link, and players reject a
+    // playlist with no #EXTM3U header.
+    const out = await rewriteHlsPlaylist(
+        '﻿#EXTM3U\n  #EXTINF:10,\nseg1.ts\n',
+        'http://cdn.test/a/play.m3u8',
+        proxied
+    );
+    // RFC 8216 4.1: a playlist must not start with a BOM, so it is dropped.
+    expect(out.startsWith('#EXTM3U\n'), out).toBe(true);
+    expect(out).toContain('\n  #EXTINF:10,\n');
+    expect(out).toContain('PROXY(http://cdn.test/a/seg1.ts)');
+    expect(out.match(/PROXY\(/g)).toHaveLength(1);
+});
+
 test('unresolvable or non-http URIs are left alone rather than dropped', async () => {
     const out = await rewriteHlsPlaylist(
         '#EXT-X-KEY:METHOD=AES-128,URI="data:text/plain;base64,AAAA"\n',

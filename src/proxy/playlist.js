@@ -242,7 +242,11 @@ async function rewriteHlsPlaylist(text, baseUrl, toProxyUrl, { deadline = null }
     // playlist to the player with the provider's credentials still in it.
     let nextUriIsPlaylist = false;
 
-    for (const line of text.split('\n')) {
+    // HLS_BODY_PREFIX lets a byte-order mark through because real panels send
+    // one. RFC 8216 says a playlist must not have one, and players reject a
+    // playlist whose first line is not exactly #EXTM3U, so it is dropped here.
+    const lines = text.replace(/^﻿/, '').split('\n');
+    for (const line of lines) {
         // Preserve CRLF exactly: some players are strict about the line ending.
         const cr = line.endsWith('\r') ? '\r' : '';
         const body = cr ? line.slice(0, -1) : line;
@@ -251,7 +255,10 @@ async function rewriteHlsPlaylist(text, baseUrl, toProxyUrl, { deadline = null }
             out.push(line);
             continue;
         }
-        if (body.startsWith('#')) {
+        // trimStart, not startsWith alone: a tag with spaces in front of it is
+        // still a tag. Read as a URI, it would resolve to the playlist's own URL
+        // plus a fragment and replace the tag with a proxy link.
+        if (body.trimStart().startsWith('#')) {
             out.push(await rewriteUriAttrs(body, HLS_PLAYLIST_URI_TAGS.test(body)) + cr);
             if (HLS_STREAM_INF_TAG.test(body)) nextUriIsPlaylist = true;
             continue;
