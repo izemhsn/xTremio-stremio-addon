@@ -183,7 +183,9 @@ async function resolveHostAddresses(hostname, {
     let timer;
     const deadline = new Promise((_, reject) => {
         timer = setTimeout(() => {
-            try { resolver.cancel(); } catch {}
+            // Best effort: the lookups may already have finished. The timeout
+            // error below is what the caller acts on either way.
+            try { resolver.cancel(); } catch { /* nothing left to cancel */ }
             reject(Object.assign(
                 new Error(`DNS lookup for ${hostname} timed out after ${timeoutMs}ms`),
                 { code: 'ETIMEOUT', hostname }
@@ -210,7 +212,9 @@ async function resolveHostAddresses(hostname, {
         if (!dnsFallback.warned) {
             dnsFallback.warned = true;
             let servers = '';
-            try { servers = ` (it was configured with ${resolver.getServers().join(', ') || 'no servers'})`; } catch {}
+            // The server list only adds detail to the warning; the warning still
+            // goes out without it.
+            try { servers = ` (it was configured with ${resolver.getServers().join(', ') || 'no servers'})`; } catch { /* keep the warning without it */ }
             log.warn(
                 `[dns] the built-in resolver cannot reach its nameservers: ${failure.code}${servers}. ` +
                 'Falling back to the operating system resolver, which works but cannot be cancelled, ' +
@@ -266,8 +270,13 @@ async function assertSafeOutboundUrl(inputUrl, { resolve = resolveHostAddresses 
 function discardBody(res) {
     try {
         const body = res?.body;
-        if (body && !body.locked) body.cancel().catch(() => {});
-    } catch {}
+        // Cancelling only frees the connection early. If it fails, undici still
+        // releases the connection once the response is garbage-collected, so the
+        // error is ignored rather than reported.
+        if (body && !body.locked) body.cancel().catch(() => { /* released later by GC */ });
+    } catch {
+        // Same: a body that cannot be cancelled is released by GC.
+    }
 }
 
 // `onFinalUrl` reports the URL that actually produced the returned response,

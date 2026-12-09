@@ -202,7 +202,9 @@ async function relayUpstream(req, res, { upstreamUrl, label, ext, rewriteFor }) 
     const controller = new AbortController();
     const abort = () => {
         if (!controller.signal.aborted) {
-            try { controller.abort(); } catch {}
+            // Guarded because this runs during cleanup, where nothing may throw.
+            // Aborting is best effort: the request is being abandoned anyway.
+            try { controller.abort(); } catch { /* already being abandoned */ }
         }
     };
     // 'close' fires whether the client finished or vanished.

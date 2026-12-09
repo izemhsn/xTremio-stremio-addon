@@ -78,14 +78,16 @@ async function readJsonCapped(res, label, maxBytes = MAX_UPSTREAM_BYTES, { onChu
         total += value.byteLength;
         if (total > maxBytes) {
             // Stop pulling from the socket rather than finishing the download.
-            await reader.cancel().catch(() => {});
+            // The error thrown next explains the failure; a failed cancel adds nothing to it.
+            await reader.cancel().catch(() => { /* see above */ });
             throw new Error(`${label} response exceeded ${maxBytes} bytes`);
         }
         // Checked per chunk, like the byte cap, so a hostile body is refused before
         // the rest of it arrives rather than after JSON.parse has inflated it.
         for (let i = 0; i < value.length; i++) structural += PARSED_WEIGHT[value[i]];
         if (structural + total / 2 > maxParsedBytes) {
-            await reader.cancel().catch(() => {});
+            // The error thrown next explains the failure; a failed cancel adds nothing to it.
+            await reader.cancel().catch(() => { /* see above */ });
             throw new Error(
                 `${label} response is shaped to parse to more than ${Math.round(maxParsedBytes / 1048576)} MB ` +
                 `after ${total} bytes; refusing it before parsing`
@@ -170,7 +172,8 @@ async function readTextCapped(body, maxBytes) {
         if (done) break;
         total += value.byteLength;
         if (total > maxBytes) {
-            await reader.cancel().catch(() => {});
+            // The error thrown next explains the failure; a failed cancel adds nothing to it.
+            await reader.cancel().catch(() => { /* see above */ });
             throw new Error(`playlist exceeded ${maxBytes} bytes`);
         }
         chunks.push(value);
