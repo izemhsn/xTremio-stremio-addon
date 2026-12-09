@@ -112,6 +112,53 @@ test('a scheme-less URL still reaches an http-only panel, just second', async ()
     expect(result.downgrade).toBeNull();
 });
 
+// A host whose https port runs something else (a website, a reverse proxy) that
+// answers /player_api.php with JSON, while the panel itself is on http. The
+// guessed https attempt used to take that JSON as the final word and report
+// "Not a valid Xtream server" without ever trying http.
+function stubWebsiteOnHttps({ httpsBody = { message: 'Not Found' }, httpsStatus = 404 } = {}) {
+    const attempted = [];
+    global.fetch = async (url) => {
+        const scheme = new URL(url).protocol.replace(':', '');
+        attempted.push(scheme);
+        if (scheme === 'https') {
+            return { ok: httpsStatus < 300, status: httpsStatus, json: async () => httpsBody };
+        }
+        return { ok: true, status: 200, json: async () => ({ user_info: OK_USER }) };
+    };
+    return attempted;
+}
+
+test('a scheme-less URL whose https port answers non-panel JSON still reaches the http panel', async () => {
+    const attempted = stubWebsiteOnHttps();
+
+    const result = await validateXtremioCredentials('provider.test', 'u', 'p');
+
+    expect(attempted).toStrictEqual(['https', 'http']);
+    expect(result.valid, result.error).toBe(true);
+    expect(result.resolvedUrl).toMatch(/^http:/);
+});
+
+test('a real panel on the guessed https port that rejects the password is believed', async () => {
+    // It answered as a panel, so its answer stands: retrying would send the
+    // same password over http in cleartext for nothing.
+    const attempted = stubWebsiteOnHttps({ httpsStatus: 200, httpsBody: { user_info: { auth: 0 } } });
+
+    const result = await validateXtremioCredentials('provider.test', 'u', 'p');
+
+    expect(attempted).toStrictEqual(['https']);
+    expect(result).toStrictEqual({ valid: false, error: 'Invalid username or password' });
+});
+
+test('a typed https:// that answers non-panel JSON is not retried over http', async () => {
+    const attempted = stubWebsiteOnHttps();
+
+    const result = await validateXtremioCredentials('https://provider.test', 'u', 'p');
+
+    expect(attempted).toStrictEqual(['https']);
+    expect(result).toStrictEqual({ valid: false, error: 'Not a valid Xtream server' });
+});
+
 test('a typed http:// is still tried first, with https only as the upgrade', async () => {
     // The scheme-less reordering must not second-guess a scheme the user typed.
     const attempted = stubProvider({ works: ['http', 'https'] });

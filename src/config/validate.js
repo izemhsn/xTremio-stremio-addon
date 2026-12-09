@@ -97,22 +97,23 @@ async function validateXtremioCredentials(serverUrl, username, password) {
     // whole deadline: an http-only panel behind a firewalled 443 would otherwise
     // make every scheme-less /configure wait CONFIGURE_TIMEOUT_MS before trying
     // what works. Only the attempt the user actually asked for gets the full one.
+    // `guess` marks the attempt at a scheme the user did not type.
     const attempts = [];
     if (askedForHttps) {
-        attempts.push({ url: base, timeoutMs: CONFIGURE_TIMEOUT_MS });
+        attempts.push({ url: base, timeoutMs: CONFIGURE_TIMEOUT_MS, guess: false });
     } else if (typedScheme) {
-        attempts.push({ url: base, timeoutMs: CONFIGURE_TIMEOUT_MS });
-        attempts.push({ url: httpsBase, timeoutMs: CONFIGURE_PROBE_TIMEOUT_MS });
+        attempts.push({ url: base, timeoutMs: CONFIGURE_TIMEOUT_MS, guess: false });
+        attempts.push({ url: httpsBase, timeoutMs: CONFIGURE_PROBE_TIMEOUT_MS, guess: true });
     } else {
-        attempts.push({ url: httpsBase, timeoutMs: CONFIGURE_PROBE_TIMEOUT_MS });
-        attempts.push({ url: base, timeoutMs: CONFIGURE_TIMEOUT_MS });
+        attempts.push({ url: httpsBase, timeoutMs: CONFIGURE_PROBE_TIMEOUT_MS, guess: true });
+        attempts.push({ url: base, timeoutMs: CONFIGURE_TIMEOUT_MS, guess: false });
     }
     // Whether any attempt got an HTTP response at all: a server that answered is
     // reachable, and the error should say the URL is wrong, not the network.
     let anyAnswered = false;
 
     for (let i = 0; i < attempts.length; i++) {
-        const { url, timeoutMs } = attempts[i];
+        const { url, timeoutMs, guess } = attempts[i];
         const next = attempts[i + 1] || null;
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -126,6 +127,16 @@ async function validateXtremioCredentials(serverUrl, username, password) {
             // cap here, since an auth response is tiny and anything large is abuse.
             const json = await readJsonCapped(res, 'credential check', 1024 * 1024);
 
+            // On a guessed scheme, an answer that is not a panel's (no user_info)
+            // is a miss, not a verdict: the host's https port often runs a website
+            // that answers JSON (a 404 page, say) while the panel is on http. An
+            // answer *with* user_info is a real panel, and its verdict stands.
+            if (!json?.user_info && guess && next) {
+                console.warn(
+                    `[configure] ${new URL(url).origin} answered, but not as a panel; trying ${schemeOf(next.url)}`
+                );
+                continue;
+            }
             // `?.`: a panel answering a literal `null` threw here, and the catch
             // reported it as "Cannot reach that server", which it plainly could.
             if (!json?.user_info) return { valid: false, error: 'Not a valid Xtream server' };
