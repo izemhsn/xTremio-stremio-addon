@@ -57,19 +57,40 @@ async function refreshCategories(cfg, key) {
         xtremioGet(cfg, 'get_vod_categories'),
         xtremioGet(cfg, 'get_series_categories')
     ]);
-    const pick = (r, stale) => (r.status === 'fulfilled' && Array.isArray(r.value)) ? r.value : (stale || []);
     results.forEach((r, i) => {
         if (r.status === 'rejected') {
             console.error(`[getCategories] source ${i} failed:`, r.reason?.message || r.reason);
         }
     });
 
+    // `fetchedAt` records when each list was last fetched successfully. A failed
+    // source reuses the previous list but keeps its old time, so the list stops
+    // being served once it is CACHE_STALE_MAX_AGE_MS old, like the full lists.
+    // (Stamping the reused list with the time of the failure used to restart the
+    // 24 hours on every retry, so a provider that was gone for good kept its last
+    // genre list forever.)
+    const now = Date.now();
+    const fetchedAt = {};
+    const pick = (result, kind) => {
+        if (result.status === 'fulfilled' && Array.isArray(result.value)) {
+            fetchedAt[kind] = now;
+            return result.value;
+        }
+        const staleAt = cached?.fetchedAt?.[kind];
+        if (cached && typeof staleAt === 'number' && now - staleAt < CACHE_STALE_MAX_AGE_MS) {
+            fetchedAt[kind] = staleAt;
+            return cached[kind];
+        }
+        return [];
+    };
+
     const failed = results.some(r => r.status !== 'fulfilled' || !Array.isArray(r.value));
     const entry = {
-        live: pick(results[0], cached?.live),
-        movies: pick(results[1], cached?.movies),
-        series: pick(results[2], cached?.series),
-        ts: Date.now(),
+        live: pick(results[0], 'live'),
+        movies: pick(results[1], 'movies'),
+        series: pick(results[2], 'series'),
+        fetchedAt,
+        ts: now,
         ttl: failed ? CACHE_FAILURE_TTL : CACHE_TTL
     };
     // Weighed by its three lists. A failed refresh reuses the stale arrays, but the
