@@ -146,6 +146,31 @@ test('a movie runtime is given in minutes from what get_vod_info sends', async (
     expect(await runtimeFor({ duration: 'N/A' }), 'garbage is left out, not shown').toBeUndefined();
 });
 
+test('decimal minutes and minutes with a unit are shown, for movies and series', async () => {
+    // The stricter parser dropped these, which used to show (some garbled).
+    // Panels using JSON_NUMERIC_CHECK send decimals as numbers.
+    const movieRuntime = async (info) => {
+        vodAnswer = { info: { name: 'Heat', ...info }, movie_data: { stream_id: 7, container_extension: 'mkv' } };
+        vodInfoCache.map.clear();
+        return (await meta('XT-Movies/xtremio_movie_7.json')).runtime;
+    };
+    const seriesRuntime = async (episodeRunTime, id) => {
+        seriesAnswer = {
+            info: { name: 'Show', episode_run_time: episodeRunTime },
+            episodes: { 1: [{ id: '11', episode_num: 1, title: 'Pilot', container_extension: 'mkv' }] }
+        };
+        return (await meta(`series/xtremio_series_${id}.json`)).runtime;
+    };
+
+    expect(await movieRuntime({ episode_run_time: 42.5 })).toBe('43 min');
+    expect(await movieRuntime({ episode_run_time: '45.0' })).toBe('45 min');
+    expect(await movieRuntime({ episode_run_time: '45 min' })).toBe('45 min');
+    expect(await seriesRuntime(42.5, 901)).toBe('43 min');
+    expect(await seriesRuntime('45m', 902)).toBe('45 min');
+    // Ambiguous (52 min 30 s, or 52 h 30 min?), so still left out rather than guessed.
+    expect(await movieRuntime({ duration: '52:30' })).toBeUndefined();
+});
+
 test('a series sends director as an array too', async () => {
     seriesAnswer = {
         info: { name: 'Show', director: 'A Name, B Name' },

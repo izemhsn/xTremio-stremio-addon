@@ -107,20 +107,24 @@ async function sendMovieMeta(res, cfg, id) {
     return res.json({ meta: buildMovieMeta(streamId, info), ...withCacheHints(res, 86400) });
 }
 
-// A runtime for Stremio, in minutes, from the two shapes panels send:
-// a number of minutes ("90", `episode_run_time`) or a clock string
-// ("01:52:00", the `duration` of get_vod_info). Passing the clock string
+// A runtime for Stremio, in minutes, from the shapes panels send:
+// a number of minutes ("90", 42.5, "45 min", `episode_run_time`) or a clock
+// string ("01:52:00", the `duration` of get_vod_info). Passing the clock string
 // through gave "01:52:00 min". Zero, empty and anything else are undefined,
-// so the field is left out rather than shown garbled.
+// so the field is left out rather than shown garbled. A two-part clock
+// ("52:30") is left out too: it could be minutes and seconds or hours and
+// minutes, and a wrong runtime is worse than none.
 function asMinutes(value) {
     const text = String(value ?? '').trim();
     let minutes = NaN;
     const clock = /^(\d+):(\d{1,2}):(\d{1,2})$/.exec(text);
+    const plain = /^(\d+(?:\.\d+)?)\s*(?:m|mins?|minutes?)?$/i.exec(text);
     if (clock) {
-        minutes = Math.round(Number(clock[1]) * 60 + Number(clock[2]) + Number(clock[3]) / 60);
-    } else if (/^\d+$/.test(text)) {
-        minutes = Number(text);
+        minutes = Number(clock[1]) * 60 + Number(clock[2]) + Number(clock[3]) / 60;
+    } else if (plain) {
+        minutes = Number(plain[1]);
     }
+    minutes = Math.round(minutes);
     return minutes > 0 ? `${minutes} min` : undefined;
 }
 
