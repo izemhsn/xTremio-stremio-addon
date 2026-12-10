@@ -9,7 +9,7 @@ const express = require('express');
 
 const { decodeConfig } = require('../config/token.js');
 const { asString, normalizeUrl } = require('../helpers.js');
-const { hostnameOf, panelHostAllowed } = require('../config/panel-allowlist.js');
+const { panelHostOf, panelHostAllowed } = require('../config/panel-allowlist.js');
 const { validateXtremioCredentials } = require('../config/validate.js');
 const { rateLimitConfigure } = require('../config/rate-limit.js');
 const { renderConfigPage } = require('../pages/configure.js');
@@ -115,7 +115,7 @@ router.post('/configure', parseConfigureForm, async (req, res) => {
     // allowed hosts — whether to publish that is the operator's decision.
     if (!panelHostAllowed(rawServerUrl)) {
         console.warn(
-            `[configure] refused ${JSON.stringify(hostnameOf(rawServerUrl) || rawServerUrl.slice(0, 100))}: ` +
+            `[configure] refused ${JSON.stringify(panelHostOf(rawServerUrl) || rawServerUrl.slice(0, 100))}: ` +
             'not in ALLOWED_PANEL_HOSTS'
         );
         return fail('This instance only accepts accounts from specific providers, and that server is not one of them.');

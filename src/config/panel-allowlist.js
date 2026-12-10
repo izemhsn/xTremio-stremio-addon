@@ -4,6 +4,7 @@
 // the panel check is enforced inside the token decode so that no route can reach a
 // token without it, which makes this a dependency of the crypto rather
 // than the other way round.
+const { normalizeUrl } = require('../helpers.js');
 
 // The hostname a host-list entry or a server URL names, or null. Forgiving about
 // spelling, because an operator pastes what they have: a bare hostname, `host:port`
@@ -54,8 +55,23 @@ const ALLOWED_PANEL_HOSTS = parseHostList(process.env.ALLOWED_PANEL_HOSTS, 'ALLO
 
 function panelHostAllowed(serverUrl) {
     if (!ALLOWED_PANEL_HOSTS.size) return true;
-    const host = hostnameOf(serverUrl);
+    const host = panelHostOf(serverUrl);
     return host !== null && ALLOWED_PANEL_HOSTS.has(host);
+}
+
+// The host a server URL will actually be contacted at: read from the URL as
+// normalizeUrl builds it, which is what every panel request uses. hostnameOf
+// alone reads "evil.test://panel.allowed.test" as a URL with the scheme
+// "evil.test", so it named panel.allowed.test, while normalizeUrl turns that
+// into http://evil.test://panel.allowed.test and the request goes to evil.test.
+function panelHostOf(serverUrl) {
+    let url;
+    try {
+        url = normalizeUrl(serverUrl);
+    } catch {
+        return null; // blank: names no host
+    }
+    return hostnameOf(url);
 }
 
 // A refused token is logged once per host rather than once per request. An install
@@ -66,7 +82,7 @@ const refusedPanelHostsLogged = new Set();
 const REFUSED_PANEL_LOG_MAX = 1000;
 
 function noteRefusedPanel(serverUrl) {
-    const host = hostnameOf(serverUrl) || '(unparseable)';
+    const host = panelHostOf(serverUrl) || '(unparseable)';
     if (refusedPanelHostsLogged.has(host) || refusedPanelHostsLogged.size >= REFUSED_PANEL_LOG_MAX) return;
     refusedPanelHostsLogged.add(host);
     console.warn(`[config] refusing an install URL for ${JSON.stringify(host)}, which is not in ALLOWED_PANEL_HOSTS`);
@@ -75,6 +91,7 @@ function noteRefusedPanel(serverUrl) {
 module.exports = {
     hostnameOf,
     parseHostList,
+    panelHostOf,
     panelHostAllowed,
     noteRefusedPanel,
     ALLOWED_PANEL_HOSTS

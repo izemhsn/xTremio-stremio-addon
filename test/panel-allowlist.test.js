@@ -144,6 +144,20 @@ test('/configure refuses an unlisted panel without making any request to it', as
     expect(html, 'and the reply does not list the hosts that are allowed').not.toMatch(/panel\.allowed\.test/);
 });
 
+test('/configure checks the host it will contact, not a scheme-shaped prefix', async () => {
+    // "evil.test://panel.allowed.test" read as a URL has the scheme "evil.test"
+    // and the host panel.allowed.test, so the check passed. But the URL actually
+    // fetched gets http:// in front (normalizeUrl), which makes evil.test the host,
+    // so the credential check went to a host that is not on the list.
+    const sneaky = 'evil.test://panel.allowed.test';
+    expect(panelHostAllowed(sneaky), 'the check agrees with the fetch').toBeFalsy();
+
+    global.fetch = panelAnswering(ACTIVE);
+    const html = await postConfigure(sneaky);
+    expect(upstreamCalls, 'evil.test was never contacted').toBe(0);
+    expect(html).toMatch(/only accepts accounts from specific providers/);
+});
+
 test('/configure still mints an install URL for a listed panel', async () => {
     global.fetch = panelAnswering(ACTIVE);
     const html = await postConfigure('http://panel.allowed.test:8080');
