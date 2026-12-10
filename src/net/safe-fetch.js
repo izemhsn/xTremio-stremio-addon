@@ -33,6 +33,12 @@ const ALLOW_PRIVATE_NETWORKS = process.env.ALLOW_PRIVATE_NETWORKS === 'true';
 // alone in the URL and the TLS options, so SNI and certificate validation still
 // happen against the real name rather than a bare IP.
 const DNS_PIN_TTL_MS = 60 * 1000;
+// A pin is reused by the check only while it has at least this long left. The
+// connection is made a moment after the check, and pinnedLookup refuses an
+// expired pin, so a pin reused in its last milliseconds failed the request that
+// had just passed the check (ENOTFOUND). Closer to expiry than this, the host is
+// looked up and pinned again: still one lookup per host per minute, just earlier.
+const DNS_PIN_REUSE_MARGIN_MS = 10 * 1000;
 const DNS_PIN_MAX_HOSTS = 1000;
 const dnsPins = new Map();
 
@@ -244,9 +250,10 @@ async function assertSafeOutboundUrl(inputUrl, { resolve = resolveHostAddresses 
     const directIp = net.isIP(hostname) ? [{ address: hostname }] : null;
     // A host vetted within the pin window is not resolved again, which
     // keeps the resolver off the relay hot path. Only vetted addresses are pinned,
-    // and reuse does not extend the pin.
+    // and reuse does not extend the pin; one near its end is renewed instead
+    // (see DNS_PIN_REUSE_MARGIN_MS).
     const pinned = directIp ? null : dnsPins.get(hostname);
-    if (pinned && pinned.expiresAt > Date.now()) return url;
+    if (pinned && pinned.expiresAt - Date.now() > DNS_PIN_REUSE_MARGIN_MS) return url;
     const addresses = directIp || await resolve(hostname);
     if (!addresses.length) throw new Error(`Could not resolve outbound host: ${hostname}`);
 

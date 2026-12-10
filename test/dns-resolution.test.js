@@ -188,6 +188,33 @@ test('a host vetted within the pin window is not looked up again', async () => {
     expect(lookups, 'an expired pin is looked up again').toBe(2);
 });
 
+test('a pin about to expire is renewed by the check, so the connection right after still finds it', async () => {
+    // The check reused any pin that had not yet expired, without extending it,
+    // and the connection is made a moment later. A pin checked in its last
+    // milliseconds had expired by then, pinnedLookup refused it, and the
+    // request failed with ENOTFOUND (a 502 for that segment).
+    const { pinnedLookup } = require('./support/internals.js');
+    dnsPins.clear();
+    let lookups = 0;
+    const resolve = async () => {
+        lookups++;
+        return [{ address: '93.184.216.34', family: 4 }];
+    };
+
+    await assertSafeOutboundUrl('http://cdn.edge.test/a.ts', { resolve });
+    dnsPins.get('cdn.edge.test').expiresAt = Date.now() + 20; // nearly expired
+
+    await assertSafeOutboundUrl('http://cdn.edge.test/b.ts', { resolve }); // the check
+    await new Promise(r => setTimeout(r, 40));                           // the connection, a moment later
+
+    let error;
+    let address;
+    pinnedLookup('cdn.edge.test', {}, (err, addr) => { error = err; address = addr; });
+    expect(error, 'the connection found a live pin').toBeNull();
+    expect(address).toBe('93.184.216.34');
+    expect(lookups, 'the nearly expired pin was renewed').toBe(2);
+});
+
 test('an address the resolver returns is still vetted', async () => {
     await expect(
         assertSafeOutboundUrl('http://sneaky.test/', { resolve: async () => [{ address: '10.0.0.5', family: 4 }] })
