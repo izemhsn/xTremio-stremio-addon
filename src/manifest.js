@@ -10,6 +10,7 @@
 // every catalog whose only required extra is search, so a degraded manifest that
 // kept it added seven duplicate search rows beside the two real ones.
 const { getCategories } = require('./xtream/data.js');
+const { categoryNameOf } = require('./helpers.js');
 
 const ADDON_ID = 'org.xtremio.addon';
 // Read rather than restated, so a release cannot bump one and not the other.
@@ -33,9 +34,10 @@ async function getManifest(cfg = null) {
         }
 
         const genresOf = (key) =>
-            // As strings: an all-digit name can arrive as a JSON number, and genre
-            // options (and what Stremio sends back) are strings.
-            [...new Set((cats[key] || []).map(c => c.category_name).filter(Boolean).map(String))];
+            // As strings (categoryNameOf): an all-digit name, "0" included, can
+            // arrive as a JSON number, and genre options are strings. A missing
+            // name offers no option.
+            [...new Set((cats[key] || []).map(categoryNameOf).filter(name => name !== ''))];
 
         // A genre is only offered when there is something to pick. Stremio reads
         // `isRequired: true` as "the client must supply one of these options",

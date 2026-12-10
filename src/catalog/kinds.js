@@ -9,6 +9,7 @@
 // list caches, which is why it is here and not in shelf.js, and why shelf.js takes
 // the `kind` it needs as an argument instead.
 const { accountCacheKey } = require('../cache/layers.js');
+const { categoryNameOf } = require('../helpers.js');
 const {
     getCategories,
     getCategoryStreams,
@@ -128,13 +129,14 @@ async function selectCatalogSource(cfg, kind, genre, now = Date.now()) {
     }
     // Stremio marks genre required, but a bare catalog request still falls back
     // to the first category rather than showing an empty shelf.
-    // Compared as strings: panels using JSON_NUMERIC_CHECK send an all-digit
-    // name ("2024") as a number, while the genre Stremio sends back is a string.
-    const selectedGenre = String(genre || (categories[0] && categories[0].category_name) || '');
+    // Compared as strings (categoryNameOf): panels using JSON_NUMERIC_CHECK send
+    // an all-digit name ("2024", "0") as a number, while the genre Stremio sends
+    // back is a string.
+    const selectedGenre = genre ? String(genre) : categoryNameOf(categories[0]);
     // Every category with that name, not the first: the manifest offers
     // each name once.
     const ids = [...new Set(categories
-        .filter(c => String(c.category_name) === selectedGenre)
+        .filter(c => categoryNameOf(c) === selectedGenre)
         .map(c => String(c.category_id)))];
     if (!ids.length) return null;
     const idSet = new Set(ids);
@@ -156,7 +158,7 @@ async function selectCatalogSource(cfg, kind, genre, now = Date.now()) {
         // falls back to its category name.
         const items = all.filter(s => (hasCategoryIds(s)
             ? inCategories(s, idSet)
-            : Boolean(genreLower) && String(s.category_name || '').toLowerCase() === genreLower));
+            : Boolean(genreLower) && categoryNameOf(s).toLowerCase() === genreLower));
         if (items.length) {
             return { items: rememberCatalogSelection(all, scoped, items, now), source: all, selection: scoped };
         }

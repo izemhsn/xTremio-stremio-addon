@@ -79,6 +79,49 @@ test('a movie shelf for a numeric category name is not empty', async () => {
     expect(metas.map(m => m.name)).toStrictEqual(['Released This Year']);
 });
 
+// Runs `fn` with the fake panel's categories and lists swapped, then restores them.
+async function withPanel({ movies, live, liveStreams, vodStreams }, fn) {
+    const saved = { movies: CATS.movies, live: CATS.live, LIVE: [...LIVE], MOVIES: [...MOVIES] };
+    if (movies) CATS.movies = movies;
+    if (live) CATS.live = live;
+    if (liveStreams) LIVE.splice(0, LIVE.length, ...liveStreams);
+    if (vodStreams) MOVIES.splice(0, MOVIES.length, ...vodStreams);
+    try {
+        await fn();
+    } finally {
+        CATS.movies = saved.movies;
+        CATS.live = saved.live;
+        LIVE.splice(0, LIVE.length, ...saved.LIVE);
+        MOVIES.splice(0, MOVIES.length, ...saved.MOVIES);
+    }
+}
+
+test('a category named 0 (sent as the number 0) is a genre like any other', async () => {
+    await withPanel({
+        movies: [{ category_id: 7, category_name: 2024 }, { category_id: 9, category_name: 0 }],
+        vodStreams: [...MOVIES, { stream_id: 103, name: 'Zero Hour', category_id: 9, added: 100 }]
+    }, async () => {
+        const manifest = await getJson('manifest.json');
+        const options = manifest.catalogs.find(c => c.id === 'xtremio_movies_new').extra.find(e => e.name === 'genre').options;
+        expect(options).toContain('0');
+
+        const { metas } = await getJson('catalog/XT-Movies/xtremio_movies_new/genre=0.json');
+        expect(metas.map(m => m.name)).toStrictEqual(['Zero Hour']);
+    });
+});
+
+test('a bare catalog request whose first category has no name still shows it', async () => {
+    // Stremio can ask a catalog with no genre; the first category is used. One
+    // with no name matched itself before names were compared as strings.
+    await withPanel({
+        live: [{ category_id: 12 }],
+        liveStreams: [{ stream_id: 402, name: 'Unnamed Category Channel', category_id: 12 }]
+    }, async () => {
+        const { metas } = await getJson(`catalog/${encodeURIComponent('Live TV')}/xtremio_live.json`);
+        expect(metas.map(m => m.name)).toStrictEqual(['Unnamed Category Channel']);
+    });
+});
+
 test('a live shelf for a numeric category name is not empty', async () => {
     const { metas } = await getJson(`catalog/${encodeURIComponent('Live TV')}/xtremio_live/genre=2024.json`);
     expect(metas.map(m => m.name)).toStrictEqual(['Year Channel']);

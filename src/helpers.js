@@ -119,6 +119,15 @@ function toIsoDate(s) {
     return isNaN(d.getTime()) ? undefined : d.toISOString();
 }
 
+// A category's name as a string, for genre options and genre matching. Like a
+// title (see titleOf), JSON_NUMERIC_CHECK sends "2024" or "0" as a number, and
+// genres travel as strings. A missing name is '', so a category without one
+// still matches itself.
+function categoryNameOf(category) {
+    const name = category?.category_name;
+    return name === null || name === undefined ? '' : String(name);
+}
+
 // A provider's title is not reliably a string: PHP's JSON_NUMERIC_CHECK sends 1917
 // and 300 as numbers. Strings and finite numbers count; anything else is no title.
 function titleOf(value) {
@@ -198,6 +207,7 @@ module.exports = {
     normalizeContainerExt,
     isNotWebReady,
     toIsoDate,
+    categoryNameOf,
     titleOf,
     ratingOf,
     splitList,
