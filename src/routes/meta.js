@@ -107,9 +107,27 @@ async function sendMovieMeta(res, cfg, id) {
     return res.json({ meta: buildMovieMeta(streamId, info), ...withCacheHints(res, 86400) });
 }
 
-// "90" -> "90 min". Empty values stay undefined so the field is omitted.
+// A runtime for Stremio, in minutes, from the two shapes panels send:
+// a number of minutes ("90", `episode_run_time`) or a clock string
+// ("01:52:00", the `duration` of get_vod_info). Passing the clock string
+// through gave "01:52:00 min". Zero, empty and anything else are undefined,
+// so the field is left out rather than shown garbled.
 function asMinutes(value) {
-    return value ? `${value} min` : undefined;
+    const text = String(value ?? '').trim();
+    let minutes = NaN;
+    const clock = /^(\d+):(\d{1,2}):(\d{1,2})$/.exec(text);
+    if (clock) {
+        minutes = Math.round(Number(clock[1]) * 60 + Number(clock[2]) + Number(clock[3]) / 60);
+    } else if (/^\d+$/.test(text)) {
+        minutes = Number(text);
+    }
+    return minutes > 0 ? `${minutes} min` : undefined;
+}
+
+// `duration_secs` is the exact one when the panel sends it.
+function secondsAsMinutes(value) {
+    const seconds = Number(value);
+    return seconds > 0 ? asMinutes(String(Math.round(seconds / 60))) : undefined;
 }
 
 function buildMovieMeta(streamId, info) {
@@ -125,7 +143,8 @@ function buildMovieMeta(streamId, info) {
         description: movie.plot || movie.description || undefined,
         releaseInfo: movie.releasedate ? String(movie.releasedate) : undefined,
         genres: splitList(movie.genre),
-        runtime: asMinutes(movie.duration) || asMinutes(movie.episode_run_time),
+        runtime: secondsAsMinutes(movie.duration_secs) || asMinutes(movie.duration)
+            || asMinutes(movie.episode_run_time),
         director: splitList(movie.director),
         cast: splitList(movie.cast),
         imdbRating: ratingOf(movie.rating),

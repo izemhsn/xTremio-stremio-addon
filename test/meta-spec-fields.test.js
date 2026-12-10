@@ -128,6 +128,24 @@ test('a movie with no director or trailer omits both rather than sending empty o
     expect(m.trailers).toBeUndefined();
 });
 
+// get_vod_info sends `duration_secs` (seconds) and `duration` as "HH:MM:SS".
+// `duration` used to be passed through as minutes, so every movie page said
+// "01:52:00 min".
+test('a movie runtime is given in minutes from what get_vod_info sends', async () => {
+    const runtimeFor = async (info) => {
+        vodAnswer = { info: { name: 'Heat', ...info }, movie_data: { stream_id: 7, container_extension: 'mkv' } };
+        vodInfoCache.map.clear();
+        return (await meta('XT-Movies/xtremio_movie_7.json')).runtime;
+    };
+
+    expect(await runtimeFor({ duration_secs: 6720, duration: '01:52:00' })).toBe('112 min');
+    expect(await runtimeFor({ duration: '01:52:00' }), 'clock string alone').toBe('112 min');
+    expect(await runtimeFor({ duration_secs: '6720' }), 'seconds as a string').toBe('112 min');
+    expect(await runtimeFor({ episode_run_time: '90' }), 'a plain number of minutes').toBe('90 min');
+    expect(await runtimeFor({ duration: '00:00:00', duration_secs: 0 }), 'zero is left out').toBeUndefined();
+    expect(await runtimeFor({ duration: 'N/A' }), 'garbage is left out, not shown').toBeUndefined();
+});
+
 test('a series sends director as an array too', async () => {
     seriesAnswer = {
         info: { name: 'Show', director: 'A Name, B Name' },
