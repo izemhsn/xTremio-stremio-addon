@@ -14,7 +14,7 @@
 // credentials there. A panel reporting its internal address used to
 // get "Connected!" and an install link whose every catalog was empty.
 const { normalizeUrl, buildXtremioApiUrl } = require('../helpers.js');
-const { safeFetch } = require('../net/safe-fetch.js');
+const { safeFetch, discardBody } = require('../net/safe-fetch.js');
 const { readJsonCapped } = require('../net/read-capped.js');
 const { panelHostAllowed, hostnameOf } = require('./panel-allowlist.js');
 
@@ -129,21 +129,23 @@ async function validateXtremioCredentials(serverUrl, username, password) {
             const res = await safeFetch(apiUrl, { signal: controller.signal });
             answered = true;
             anyAnswered = true;
-            // Unauthenticated entry point against a user-supplied host: a small
-            // cap here, since an auth response is tiny and anything large is abuse.
-            const json = await readJsonCapped(res, 'credential check', 1024 * 1024);
 
             // On a guessed scheme, a 404 is a miss, not a verdict: the host's https
             // port often runs a website with no /player_api.php while the panel is
             // on http. Only a 404, though. Some panels reject a wrong password with
-            // 200 and [], {} or null (or a 401/403), and retrying those over http
-            // would send the same password in cleartext.
+            // 200 and [], {} or null, or a 401/403 page, and retrying those over
+            // http would send the same password in cleartext. Decided from the
+            // status, before the body: an HTML body fails to parse as JSON.
             if (res.status === 404 && guess && next) {
+                discardBody(res);
                 console.warn(
                     `[configure] ${new URL(url).origin} answered, but not as a panel; trying ${schemeOf(next.url)}`
                 );
                 continue;
             }
+            // Unauthenticated entry point against a user-supplied host: a small
+            // cap here, since an auth response is tiny and anything large is abuse.
+            const json = await readJsonCapped(res, 'credential check', 1024 * 1024);
             // `?.`: a panel answering a literal `null` threw here, and the catch
             // reported it as "Cannot reach that server", which it plainly could.
             if (!json?.user_info) return { valid: false, error: 'Not a valid Xtream server' };
@@ -207,12 +209,17 @@ async function validateXtremioCredentials(serverUrl, username, password) {
             // The caller gets no detail about why (that would make this page a port
             // scanner); the operator gets it in the log for every attempt.
             const reason = e.name === 'AbortError' ? 'timeout' : e.cause?.code || e.message;
+            // Before any answer (refused, TLS failure, timeout) the next scheme is
+            // tried. After one (a body that is not JSON, say), only an upgrade to
+            // https may follow: moving on to http would send the password again,
+            // in cleartext, past a server that has already answered.
+            const tryNext = next && (!answered || schemeOf(next.url) === 'https');
             // Names the scheme actually coming next, which is no longer always https.
             console.warn(
                 `[configure] connection to ${new URL(url).origin} ${answered ? 'answered, but not as a panel' : 'failed'}: ` +
-                `${reason}${next ? `; trying ${schemeOf(next.url)}` : ''}`
+                `${reason}${tryNext ? `; trying ${schemeOf(next.url)}` : ''}`
             );
-            if (next) continue;
+            if (tryNext) continue;
             if (anyAnswered) return { valid: false, error: 'Not a valid Xtream server' };
             return {
                 valid: false,
