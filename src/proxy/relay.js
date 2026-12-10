@@ -109,6 +109,29 @@ function hlsPrefixVerdict(text) {
     return HLS_BODY_TAG.startsWith(rest) ? 'more' : 'other';
 }
 
+// The same question for a 206 that starts after byte 0, where #EXTM3U is not in
+// the body: does it look like the middle of a playlist? A byte that cannot
+// appear in a playlist's text (a control character) rules that out at once,
+// which video data does within its first few bytes, so seeking stays immediate.
+// Text that contains "#EXT" (the start of every playlist tag) is a playlist.
+// Text without it, such as a subtitle block inside a video, is not.
+const HLS_MID_SNIFF_BYTES = 1024;
+const NOT_PLAYLIST_TEXT = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
+
+function hlsMiddleVerdict(bytes, maxBytes = HLS_MID_SNIFF_BYTES) {
+    const text = bytes.toString('latin1');
+    if (NOT_PLAYLIST_TEXT.test(text)) return 'other';
+    if (text.includes('#EXT')) return 'playlist';
+    return bytes.length >= maxBytes ? 'other' : 'more';
+}
+
+// Where a 206 starts, from its Content-Range ("bytes 8-99/100"), or 0 when it
+// does not say.
+function rangeStart(contentRange) {
+    const match = /^bytes\s+(\d+)-/i.exec(String(contentRange || ''));
+    return match ? Number(match[1]) : 0;
+}
+
 // Reads only as far as it takes to know whether a body starts with #EXTM3U, and
 // hands back every byte it read so the caller can write them on. The two bounds
 // are both load-bearing on a route that relays live video: it stops at the first
@@ -116,13 +139,16 @@ function hlsPrefixVerdict(text) {
 // pauses — a legitimately idle stream this route must never break — is decided
 // immediately; and it never waits past `maxBytes`, so a body of nothing but the
 // whitespace the tag tolerates cannot hold it open either.
-function sniffPlaylistStart(stream, maxBytes = HLS_SNIFF_BYTES) {
+//
+// `middle` switches to hlsMiddleVerdict, for a 206 that starts after byte 0.
+function sniffPlaylistStart(stream, maxBytes = HLS_SNIFF_BYTES, { middle = false } = {}) {
     return new Promise((resolve, reject) => {
         const chunks = [];
         const prefix = Buffer.alloc(maxBytes);
         let filled = 0;
         const verdict = () => {
             const bytes = prefix.subarray(0, filled);
+            if (middle) return hlsMiddleVerdict(bytes, maxBytes);
             // A byte-order mark split across chunks: EF or EF BB alone decode
             // to U+FFFD, which would rule the body out before the rest of the
             // mark and the #EXTM3U after it arrive. Wait for more instead.
@@ -437,8 +463,15 @@ async function streamToClient(ctx, { upstream, contentType, mapper, sentRange, s
     const hasBody = upstream.status === 200 || upstream.status === 206;
     if (!mapper && req.method !== 'HEAD' && hasBody && upstream.body) {
         const stream = Readable.fromWeb(upstream.body);
+        // A 206 that starts after byte 0 cannot show #EXTM3U; see hlsMiddleVerdict.
+        const middle = upstream.status === 206 && rangeStart(upstream.headers.get('content-range')) > 0;
         try {
-            sniffed = { stream, ...await sniffPlaylistStart(stream) };
+            sniffed = {
+                stream,
+                ...await (middle
+                    ? sniffPlaylistStart(stream, HLS_MID_SNIFF_BYTES, { middle: true })
+                    : sniffPlaylistStart(stream))
+            };
         } catch (e) {
             if (!isAbortErr(e)) console.warn(`[proxy] upstream body failed for ${label}: ${e.message}`);
             stream.destroy();

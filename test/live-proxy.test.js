@@ -138,6 +138,32 @@ function providerHandler(req, res) {
         return;
     }
 
+    // A playlist on a .ts path, answered to a ranged request from the middle,
+    // so the body starts after #EXTM3U and the start-of-body sniff cannot see it.
+    if (req.url === `/live/${creds}/23.ts`) {
+        const whole = `#EXTM3U\n#EXTINF:8.000,\n${providerBase}/hls/${creds}/seg1.ts\n#EXTINF:8.000,\n${providerBase}/hls/${creds}/seg2.ts\n`;
+        const from = 8;
+        const part = Buffer.from(whole, 'utf8').subarray(from);
+        res.writeHead(206, {
+            'Content-Type': 'text/plain',
+            'Content-Range': `bytes ${from}-${from + part.length - 1}/${Buffer.byteLength(whole)}`,
+            'Content-Length': part.length
+        });
+        return res.end(part);
+    }
+
+    // Text from the middle of a file that is not a playlist (a subtitle block
+    // inside a video, say): it must still be relayed.
+    if (req.url === `/live/${creds}/24.ts`) {
+        const part = Buffer.from('1\n00:00:01,000 --> 00:00:02,000\nHello there.\n', 'utf8');
+        res.writeHead(206, {
+            'Content-Type': 'video/mp2t',
+            'Content-Range': `bytes 5000-${5000 + part.length - 1}/900000`,
+            'Content-Length': part.length
+        });
+        return res.end(part);
+    }
+
     // A real ranged answer for a transport stream: what most 206s on this
     // route look like, and what the playlist sniff must let through intact.
     if (req.url === `/live/${creds}/16.ts`) {
@@ -979,6 +1005,20 @@ test('a playlist whose byte-order mark arrives split across chunks is still refu
 
     expect(body, `password leaked in a relayed body:\n${body}`).not.toContain(PASSWORD);
     expect(res.status).toBe(502);
+});
+
+test('a 206 from the middle of a playlist on a .ts path is refused, not relayed', async () => {
+    const res = await realFetch(`${base}/${CFG}/proxy/live/23.ts`, { headers: { Range: 'bytes=8-' } });
+    const body = await res.text();
+
+    expect(body, `password leaked in a relayed body:\n${body}`).not.toContain(PASSWORD);
+    expect(res.status).toBe(502);
+});
+
+test('a 206 of text from the middle of a file that is not a playlist is still relayed', async () => {
+    const res = await realFetch(`${base}/${CFG}/proxy/live/24.ts`, { headers: { Range: 'bytes=5000-' } });
+    expect(res.status).toBe(206);
+    expect(await res.text()).toContain('Hello there.');
 });
 
 test('a real 206 segment is still relayed byte for byte', async () => {
