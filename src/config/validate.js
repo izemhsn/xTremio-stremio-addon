@@ -127,11 +127,12 @@ async function validateXtremioCredentials(serverUrl, username, password) {
             // cap here, since an auth response is tiny and anything large is abuse.
             const json = await readJsonCapped(res, 'credential check', 1024 * 1024);
 
-            // On a guessed scheme, an answer that is not a panel's (no user_info)
-            // is a miss, not a verdict: the host's https port often runs a website
-            // that answers JSON (a 404 page, say) while the panel is on http. An
-            // answer *with* user_info is a real panel, and its verdict stands.
-            if (!json?.user_info && guess && next) {
+            // On a guessed scheme, a 404 is a miss, not a verdict: the host's https
+            // port often runs a website with no /player_api.php while the panel is
+            // on http. Only a 404, though. Some panels reject a wrong password with
+            // 200 and [], {} or null (or a 401/403), and retrying those over http
+            // would send the same password in cleartext.
+            if (res.status === 404 && guess && next) {
                 console.warn(
                     `[configure] ${new URL(url).origin} answered, but not as a panel; trying ${schemeOf(next.url)}`
                 );

@@ -150,6 +150,21 @@ test('a real panel on the guessed https port that rejects the password is believ
     expect(result).toStrictEqual({ valid: false, error: 'Invalid username or password' });
 });
 
+test('a guessed https panel that rejects the login with an empty body is believed, not retried over http', async () => {
+    // Some panels (XUI) answer a wrong password with 200 and [], {} or null. That
+    // is a panel's answer: retrying over http would send the same password in
+    // cleartext. Only a 404 says /player_api.php does not exist on that port.
+    for (const [httpsStatus, httpsBody] of [[200, []], [200, {}], [200, null], [401, {}], [403, { error: 'forbidden' }]]) {
+        const attempted = stubWebsiteOnHttps({ httpsStatus, httpsBody });
+
+        const result = await validateXtremioCredentials('provider.test', 'u', 'p');
+
+        const label = `${httpsStatus} ${JSON.stringify(httpsBody)}`;
+        expect(attempted, `${label}: nothing may go out over http`).toStrictEqual(['https']);
+        expect(result.valid, label).toBe(false);
+    }
+});
+
 test('a typed https:// that answers non-panel JSON is not retried over http', async () => {
     const attempted = stubWebsiteOnHttps();
 
