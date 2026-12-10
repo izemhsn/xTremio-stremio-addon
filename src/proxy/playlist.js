@@ -310,14 +310,18 @@ async function rewriteHlsPlaylist(text, baseUrl, toProxyUrl, { deadline = null }
     // HLS_BODY_PREFIX lets a byte-order mark through because real panels send
     // one. RFC 8216 says a playlist must not have one, and players reject a
     // playlist whose first line is not exactly #EXTM3U, so it is dropped here.
-    const lines = text.replace(/^﻿/, '').split('\n');
-    for (const line of lines) {
-        // Preserve CRLF exactly: some players are strict about the line ending.
-        const cr = line.endsWith('\r') ? '\r' : '';
-        const body = cr ? line.slice(0, -1) : line;
+    const lines = text.replace(/^\uFEFF/, '').split(/(\r\n|\r|\n)/);
+    // Split on every line ending a player might honour, \r alone included: a
+    // playlist using bare \r was read as one long tag line, so none of its
+    // segment URLs were rewritten. The split keeps each ending (odd indexes),
+    // and each line is written back with its own, because some players are
+    // strict about the line ending.
+    for (let i = 0; i < lines.length; i += 2) {
+        const body = lines[i];
+        const eol = lines[i + 1] || '';
 
         if (!body.trim()) {
-            out.push(line);
+            out.push(body + eol);
             continue;
         }
         // trimStart, not startsWith alone: a tag with spaces in front of it is
@@ -328,16 +332,16 @@ async function rewriteHlsPlaylist(text, baseUrl, toProxyUrl, { deadline = null }
             // Which tag it is is read from `tag` too: the patterns start with ^#,
             // so on the indented line they never matched, and a variant named by
             // an indented STREAM-INF was signed as a segment.
-            out.push(await rewriteUriAttrs(body, HLS_PLAYLIST_URI_TAGS.test(tag)) + cr);
+            out.push(await rewriteUriAttrs(body, HLS_PLAYLIST_URI_TAGS.test(tag)) + eol);
             if (HLS_STREAM_INF_TAG.test(tag)) nextUriIsPlaylist = true;
             continue;
         }
 
         const mapped = await mapUri(body, nextUriIsPlaylist);
         nextUriIsPlaylist = false;
-        out.push(mapped ? mapped + cr : line);
+        out.push((mapped || body) + eol);
     }
-    return out.join('\n');
+    return out.join('');
 }
 
 module.exports = {

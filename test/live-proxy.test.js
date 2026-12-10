@@ -271,6 +271,18 @@ function providerHandler(req, res) {
         ].join('\n'));
     }
 
+    // A playlist whose lines end with a bare \r (old Mac line endings). Some
+    // players split on it, so every line in it is a line.
+    if (req.url === `/live/${creds}/25.m3u8`) {
+        return sendPlaylist([
+            '#EXTM3U',
+            '#EXT-X-TARGETDURATION:8',
+            '#EXTINF:8.000,',
+            `${providerBase}/hls/${creds}/seg1.ts`,
+            ''
+        ].join('\r'));
+    }
+
     // A movie served as HLS: a complete (VOD) playlist, which a player fetches
     // once and then plays from for the length of the film.
     if (req.url === `/movie/${creds}/20.m3u8`) {
@@ -457,6 +469,18 @@ test('an X-ASSET-URI on the provider itself is proxied, so its credentials never
     expect(decodeHlsTarget(q.get('u'), q.get('s'), q.get('e'), CFG)?.playlist).toBe(true);
 });
 
+test('a playlist with bare \\r line endings is rewritten line by line, endings kept', async () => {
+    // Lines were split on \n only, so the whole playlist read as one tag line
+    // and its segment URLs went to the player unrewritten.
+    const res = await get('/proxy/live/25.m3u8');
+    const body = await res.text();
+
+    expect(res.status).toBe(200);
+    expect(body, `password leaked:\n${body}`).not.toContain(PASSWORD);
+    expect(body).not.toContain('\n');
+    expect(body.split('\r')[3]).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/[^\r]+\/proxy\/hls\?u=/);
+});
+
 test('a URI attribute after a comma and a space is still rewritten', async () => {
     // Not valid HLS, but sloppy panels write it. Missing it would hand the
     // player the provider's own key URL, credentials and all.
@@ -483,11 +507,11 @@ test('blank lines and CRLF endings are preserved', async () => {
 
 test('a byte-order mark or leading spaces before a tag do not turn it into a URI line', async () => {
     // HLS_BODY_PREFIX accepts a BOM and whitespace before #EXTM3U because real
-    // panels send both. The rewrite must agree: treating `﻿#EXTM3U` as a
+    // panels send both. The rewrite must agree: treating `\uFEFF#EXTM3U` as a
     // relative URI replaced the header with a proxy link, and players reject a
     // playlist with no #EXTM3U header.
     const out = await rewriteHlsPlaylist(
-        '﻿#EXTM3U\n  #EXTINF:10,\nseg1.ts\n',
+        '\uFEFF#EXTM3U\n  #EXTINF:10,\nseg1.ts\n',
         'http://cdn.test/a/play.m3u8',
         proxied
     );
