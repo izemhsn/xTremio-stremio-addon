@@ -62,6 +62,7 @@ Other useful commands:
 | Command | What it does |
 |---|---|
 | `npm run dev` | Starts the addon and restarts it every time you save a file |
+| `npm run dev:env` | The same, with the settings from your `.env` file (so install links keep working) |
 | `npm test` | Runs the tests once |
 | `npm run test:watch` | Runs the tests again every time you save a file |
 
