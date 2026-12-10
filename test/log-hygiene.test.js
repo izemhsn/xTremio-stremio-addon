@@ -53,6 +53,35 @@ function captureConsole(fn) {
         .then(() => lines);
 }
 
+// --- credentials typed into the server URL ----------------------------------
+
+test('a server URL with a username and password in it is refused, and neither password reaches the log', async () => {
+    // fetch refuses a URL with credentials in it, and its error message repeats
+    // the whole URL: the request URL carries ?username=...&password=..., so the
+    // /configure warning used to log the account's real password.
+    const body = new URLSearchParams({
+        serverUrl: 'http://alice:typed-in-url-pw@127.0.0.1:9',
+        username: 'bob',
+        password: 'the-real-password'
+    });
+    let html = '';
+    const lines = await captureConsole(async () => {
+        global.fetch = realFetch;
+        const res = await realFetch(`${base}/configure`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body
+        });
+        html = await res.text();
+    });
+
+    for (const line of lines) {
+        expect(line, `logged: ${line}`).not.toContain('the-real-password');
+        expect(line, `logged: ${line}`).not.toContain('typed-in-url-pw');
+    }
+    expect(html).toMatch(/Remove the username and password from the server URL/);
+});
+
 // --- L1 --------------------------------------------------------------------
 
 // A line that would look like this addon's own output if it appeared on its own.

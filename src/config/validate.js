@@ -81,6 +81,16 @@ async function validateXtremioCredentials(serverUrl, username, password) {
     if (!URL.canParse(base)) {
         return { valid: false, error: 'That server URL is not valid — check it for typos, spaces or a missing port.' };
     }
+    // Refused before any request is built: fetch rejects a URL with credentials
+    // in it, and its error message repeats the whole request URL, query
+    // (?username=...&password=...) included, which the warning below then logged.
+    const parsedBase = new URL(base);
+    if (parsedBase.username || parsedBase.password) {
+        return {
+            valid: false,
+            error: 'Remove the username and password from the server URL, and enter them in their own fields.'
+        };
+    }
     // normalizeUrl assumes http for a URL with no scheme, so the normalized value
     // cannot tell a typed `http://` from no scheme at all — and the two deserve
     // different orders.
