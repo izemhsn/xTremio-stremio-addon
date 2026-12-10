@@ -13,7 +13,7 @@
 // A `server_info` origin is adopted only after credentialsWorkAt confirms the
 // credentials there. A panel reporting its internal address used to
 // get "Connected!" and an install link whose every catalog was empty.
-const { normalizeUrl, buildUrl } = require('../helpers.js');
+const { normalizeUrl, buildXtremioApiUrl } = require('../helpers.js');
 const { safeFetch } = require('../net/safe-fetch.js');
 const { readJsonCapped } = require('../net/read-capped.js');
 const { panelHostAllowed, hostnameOf } = require('./panel-allowlist.js');
@@ -61,7 +61,7 @@ async function credentialsWorkAt(origin, username, password) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), CONFIGURE_TIMEOUT_MS);
     try {
-        const res = await safeFetch(buildUrl(origin, '/player_api.php', { username, password }), { signal: controller.signal });
+        const res = await safeFetch(buildXtremioApiUrl({ serverUrl: origin, username, password }), { signal: controller.signal });
         const json = await readJsonCapped(res, 'credential check', 1024 * 1024);
         return json?.user_info?.auth === 1;
     } catch {
@@ -108,16 +108,12 @@ async function validateXtremioCredentials(serverUrl, username, password) {
     // make every scheme-less /configure wait CONFIGURE_TIMEOUT_MS before trying
     // what works. Only the attempt the user actually asked for gets the full one.
     // `guess` marks the attempt at a scheme the user did not type.
-    const attempts = [];
-    if (askedForHttps) {
-        attempts.push({ url: base, timeoutMs: CONFIGURE_TIMEOUT_MS, guess: false });
-    } else if (typedScheme) {
-        attempts.push({ url: base, timeoutMs: CONFIGURE_TIMEOUT_MS, guess: false });
-        attempts.push({ url: httpsBase, timeoutMs: CONFIGURE_PROBE_TIMEOUT_MS, guess: true });
-    } else {
-        attempts.push({ url: httpsBase, timeoutMs: CONFIGURE_PROBE_TIMEOUT_MS, guess: true });
-        attempts.push({ url: base, timeoutMs: CONFIGURE_TIMEOUT_MS, guess: false });
-    }
+    const asked = { url: base, timeoutMs: CONFIGURE_TIMEOUT_MS, guess: false };
+    const probe = { url: httpsBase, timeoutMs: CONFIGURE_PROBE_TIMEOUT_MS, guess: true };
+    let attempts;
+    if (askedForHttps) attempts = [asked];
+    else if (typedScheme) attempts = [asked, probe];
+    else attempts = [probe, asked];
     // Whether any attempt got an HTTP response at all: a server that answered is
     // reachable, and the error should say the URL is wrong, not the network.
     let anyAnswered = false;
@@ -129,7 +125,7 @@ async function validateXtremioCredentials(serverUrl, username, password) {
         const timer = setTimeout(() => controller.abort(), timeoutMs);
         let answered = false;
         try {
-            const apiUrl = buildUrl(url, '/player_api.php', { username, password });
+            const apiUrl = buildXtremioApiUrl({ serverUrl: url, username, password });
             const res = await safeFetch(apiUrl, { signal: controller.signal });
             answered = true;
             anyAnswered = true;

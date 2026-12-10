@@ -180,7 +180,7 @@ class BoundedMap extends Map {
         if (!this.maxAgeMs) return 0;
         let dropped = 0;
         for (const [key, entry] of this) {
-            if (typeof entry?.keepUntil === 'number' && entry.keepUntil > now) continue;
+            if (keptForOutage(entry, now)) continue;
             const maxAge = Math.max(this.maxAgeMs, typeof entry?.ttl === 'number' ? entry.ttl : 0);
             if (entry && typeof entry.ts === 'number' && entry.ts <= now - maxAge) {
                 super.delete(key);
@@ -197,4 +197,11 @@ function weightOf(entry) {
     return typeof entry?.bytes === 'number' ? entry.bytes : 0;
 }
 
-module.exports = { BoundedMap, CacheBudget };
+// Whether an entry is still inside the window it was asked to be kept for
+// (`keepUntil`, set on the stale copy an outage is served from). The sweep
+// and the eviction warning in layers.js must agree on this, so both use it.
+function keptForOutage(entry, now = Date.now()) {
+    return typeof entry?.keepUntil === 'number' && entry.keepUntil > now;
+}
+
+module.exports = { BoundedMap, CacheBudget, keptForOutage };

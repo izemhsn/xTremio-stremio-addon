@@ -71,20 +71,21 @@ async function refreshCategories(cfg, key) {
     // genre list forever.)
     const now = Date.now();
     const fetchedAt = {};
+    const succeeded = (result) => result.status === 'fulfilled' && Array.isArray(result.value);
     const pick = (result, kind) => {
-        if (result.status === 'fulfilled' && Array.isArray(result.value)) {
+        if (succeeded(result)) {
             fetchedAt[kind] = now;
             return result.value;
         }
         const staleAt = cached?.fetchedAt?.[kind];
-        if (cached && typeof staleAt === 'number' && now - staleAt < CACHE_STALE_MAX_AGE_MS) {
+        if (typeof staleAt === 'number' && now - staleAt < CACHE_STALE_MAX_AGE_MS) {
             fetchedAt[kind] = staleAt;
             return cached[kind];
         }
         return [];
     };
 
-    const failed = results.some(r => r.status !== 'fulfilled' || !Array.isArray(r.value));
+    const failed = !results.every(succeeded);
     const entry = {
         live: pick(results[0], 'live'),
         movies: pick(results[1], 'movies'),

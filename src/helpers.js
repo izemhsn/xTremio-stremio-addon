@@ -124,8 +124,7 @@ function toIsoDate(s) {
 // genres travel as strings. A missing name is '', so a category without one
 // still matches itself.
 function categoryNameOf(category) {
-    const name = category?.category_name;
-    return name === null || name === undefined ? '' : String(name);
+    return String(category?.category_name ?? '');
 }
 
 // A provider's title is not reliably a string: PHP's JSON_NUMERIC_CHECK sends 1917

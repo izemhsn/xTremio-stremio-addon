@@ -130,8 +130,8 @@ function asMinutes(value) {
 
 // `duration_secs` is the exact one when the panel sends it.
 function secondsAsMinutes(value) {
-    const seconds = Number(value);
-    return seconds > 0 ? asMinutes(String(Math.round(seconds / 60))) : undefined;
+    const minutes = Math.round(Number(value) / 60);
+    return minutes > 0 ? `${minutes} min` : undefined;
 }
 
 function buildMovieMeta(streamId, info) {

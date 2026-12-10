@@ -303,12 +303,8 @@ async function safeFetch(inputUrl, options = {}, { maxRedirects = 3, onFinalUrl 
             redirect: 'manual',
             ...(PINNED_DISPATCHER ? { dispatcher: PINNED_DISPATCHER } : {})
         });
-        if (![301, 302, 303, 307, 308].includes(res.status)) {
-            onFinalUrl?.(url.toString());
-            return res;
-        }
-
-        const location = res.headers.get('location');
+        // Not a redirect, or one with nowhere to go: this is the answer.
+        const location = [301, 302, 303, 307, 308].includes(res.status) ? res.headers.get('location') : null;
         if (!location) {
             onFinalUrl?.(url.toString());
             return res;

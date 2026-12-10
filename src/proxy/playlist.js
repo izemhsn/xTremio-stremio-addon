@@ -222,12 +222,34 @@ const HLS_COMPLETE_PLAYLIST = /^\s*#EXT-X-(ENDLIST|PLAYLIST-TYPE:VOD)\b/im;
 // `toProxyUrl` may be async — the mapper used in production resolves DNS to
 // check the target before signing it — so this is async throughout.
 //
+// How many links a rewrite maps between yields to the event loop.
+const REWRITE_YIELD_EVERY = 256;
+
+// Whether a tag line can hold a link attribute at all; see rewriteUriAttrs.
+const HAS_LINK_ATTR = /URI=|X-ASSET-LIST=/i;
+
+// String.replace for an async replacer: replace() cannot await, so the matches
+// are walked by hand. `scanner` must be a global regex; it is reset first.
+async function replaceAsync(text, scanner, replacer) {
+    scanner.lastIndex = 0;
+    const parts = [];
+    let cursor = 0;
+    let match;
+    while ((match = scanner.exec(text)) !== null) {
+        parts.push(text.slice(cursor, match.index), await replacer(match));
+        cursor = match.index + match[0].length;
+    }
+    parts.push(text.slice(cursor));
+    return parts.join('');
+}
+
 // `toProxyUrl(url, playlist, { longLived })`: `playlist` says the target is a
 // nested playlist; `longLived` says the player will keep the link without
 // reloading this playlist, so it needs the long lifetime (see
 // HLS_LONG_SIGNATURE_TTL_MS).
 async function rewriteHlsPlaylist(text, baseUrl, toProxyUrl, { deadline = null } = {}) {
     const complete = HLS_COMPLETE_PLAYLIST.test(text);
+    let mappedCount = 0;
     // `optional`: a refused target is left as it is (null) instead of refusing
     // the playlist; see HLS_OPTIONAL_URI_ATTR.
     const mapUri = async (raw, playlist, { optional = false } = {}) => {
@@ -241,6 +263,10 @@ async function rewriteHlsPlaylist(text, baseUrl, toProxyUrl, { deadline = null }
             err.code = 'PLAYLIST_REWRITE_TIMEOUT';
             throw err;
         }
+        // Once an origin is vetted, every await below resolves at once, so a
+        // long playlist would otherwise be rewritten in one go and stall every
+        // other stream on this process meanwhile. Yield now and then.
+        if (++mappedCount % REWRITE_YIELD_EVERY === 0) await new Promise(resolve => setImmediate(resolve));
         const uri = String(raw).trim();
         if (!uri) return null;
         let absolute;
@@ -250,8 +276,8 @@ async function rewriteHlsPlaylist(text, baseUrl, toProxyUrl, { deadline = null }
             return null;
         }
         if (!['http:', 'https:'].includes(absolute.protocol)) return null;
-        const mapped = await toProxyUrl(absolute.toString(), Boolean(playlist), {
-            longLived: Boolean(playlist) || complete,
+        const mapped = await toProxyUrl(absolute.toString(), playlist, {
+            longLived: playlist || complete,
             optional
         });
         if (mapped || optional) return mapped;
@@ -264,38 +290,24 @@ async function rewriteHlsPlaylist(text, baseUrl, toProxyUrl, { deadline = null }
         throw err;
     };
 
-    // replace() cannot await, so URI attributes are walked by hand. The regex is
-    // built per call rather than shared: awaiting mid-scan would otherwise let a
-    // concurrent rewrite move lastIndex out from under this one.
+    // The link attributes on one tag line: real URI attributes first, then the
+    // optional client ones (HLS_OPTIONAL_URI_ATTR) on the result. The two
+    // patterns cannot match the same attribute. The scanners are this call's
+    // own: awaiting mid-scan, a shared one could have its lastIndex moved by a
+    // concurrent rewrite.
+    const uriScanner = new RegExp(HLS_URI_ATTR.source, HLS_URI_ATTR.flags);
+    const optionalScanner = new RegExp(HLS_OPTIONAL_URI_ATTR.source, HLS_OPTIONAL_URI_ATTR.flags);
     const rewriteUriAttrs = async (body, playlist) => {
-        const scanner = new RegExp(HLS_URI_ATTR.source, HLS_URI_ATTR.flags);
-        const parts = [];
-        let cursor = 0;
-        let match;
-        while ((match = scanner.exec(body)) !== null) {
-            const mapped = await mapUri(match[2], playlist);
-            parts.push(body.slice(cursor, match.index), mapped ? `${match[1]}URI="${mapped}"` : match[0]);
-            cursor = match.index + match[0].length;
-        }
-        parts.push(body.slice(cursor));
-        return rewriteOptionalUriAttrs(parts.join(''));
-    };
-
-    // The same walk for HLS_OPTIONAL_URI_ATTR. Run after the one above, on its
-    // output: the two patterns cannot match the same attribute.
-    const rewriteOptionalUriAttrs = async (body) => {
-        const scanner = new RegExp(HLS_OPTIONAL_URI_ATTR.source, HLS_OPTIONAL_URI_ATTR.flags);
-        const parts = [];
-        let cursor = 0;
-        let match;
-        while ((match = scanner.exec(body)) !== null) {
-            const [whole, boundary, name, raw] = match;
+        // Most tag lines (#EXTINF, #EXT-X-TARGETDURATION...) name no link.
+        if (!HAS_LINK_ATTR.test(body)) return body;
+        const withUris = await replaceAsync(body, uriScanner, async ([whole, boundary, raw]) => {
+            const mapped = await mapUri(raw, playlist);
+            return mapped ? `${boundary}URI="${mapped}"` : whole;
+        });
+        return replaceAsync(withUris, optionalScanner, async ([whole, boundary, name, raw]) => {
             const mapped = await mapUri(raw, HLS_OPTIONAL_PLAYLIST_ATTRS.test(name), { optional: true });
-            parts.push(body.slice(cursor, match.index), mapped ? `${boundary}${name}="${mapped}"` : whole);
-            cursor = match.index + whole.length;
-        }
-        parts.push(body.slice(cursor));
-        return parts.join('');
+            return mapped ? `${boundary}${name}="${mapped}"` : whole;
+        });
     };
 
     const out = [];
@@ -346,7 +358,6 @@ async function rewriteHlsPlaylist(text, baseUrl, toProxyUrl, { deadline = null }
 
 module.exports = {
     HLS_SIGNATURE_TTL_MS,
-    HLS_LONG_SIGNATURE_TTL_MS,
     HLS_SNIFF_BYTES,
     HLS_BODY_PREFIX,
     MAX_PLAYLIST_BYTES,

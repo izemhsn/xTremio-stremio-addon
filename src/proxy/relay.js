@@ -105,7 +105,8 @@ const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf]);
 // is ruled out at the first byte that could not belong to the tag.
 function hlsPrefixVerdict(text) {
     const rest = text.replace(/^\uFEFF?\s*/, '');
-    if (rest.startsWith(HLS_BODY_TAG)) return 'playlist';
+    // The same rule the buffered playlist check uses, so the two cannot drift.
+    if (HLS_BODY_PREFIX.test(text)) return 'playlist';
     return HLS_BODY_TAG.startsWith(rest) ? 'more' : 'other';
 }
 
@@ -118,11 +119,11 @@ function hlsPrefixVerdict(text) {
 const HLS_MID_SNIFF_BYTES = 1024;
 const NOT_PLAYLIST_TEXT = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
 
-function hlsMiddleVerdict(bytes, maxBytes = HLS_MID_SNIFF_BYTES) {
+function hlsMiddleVerdict(bytes) {
     const text = bytes.toString('latin1');
     if (NOT_PLAYLIST_TEXT.test(text)) return 'other';
     if (text.includes('#EXT')) return 'playlist';
-    return bytes.length >= maxBytes ? 'other' : 'more';
+    return bytes.length >= HLS_MID_SNIFF_BYTES ? 'other' : 'more';
 }
 
 // Where a 206 starts, from its Content-Range ("bytes 8-99/100"), or 0 when it
@@ -140,15 +141,17 @@ function rangeStart(contentRange) {
 // immediately; and it never waits past `maxBytes`, so a body of nothing but the
 // whitespace the tag tolerates cannot hold it open either.
 //
-// `middle` switches to hlsMiddleVerdict, for a 206 that starts after byte 0.
-function sniffPlaylistStart(stream, maxBytes = HLS_SNIFF_BYTES, { middle = false } = {}) {
+// `middle` switches to hlsMiddleVerdict and its larger window, for a 206 that
+// starts after byte 0.
+function sniffPlaylistStart(stream, { middle = false } = {}) {
+    const maxBytes = middle ? HLS_MID_SNIFF_BYTES : HLS_SNIFF_BYTES;
     return new Promise((resolve, reject) => {
         const chunks = [];
         const prefix = Buffer.alloc(maxBytes);
         let filled = 0;
         const verdict = () => {
             const bytes = prefix.subarray(0, filled);
-            if (middle) return hlsMiddleVerdict(bytes, maxBytes);
+            if (middle) return hlsMiddleVerdict(bytes);
             // A byte-order mark split across chunks: EF or EF BB alone decode
             // to U+FFFD, which would rule the body out before the rest of the
             // mark and the #EXTM3U after it arrive. Wait for more instead.
@@ -235,13 +238,9 @@ async function relayUpstream(req, res, { upstreamUrl, label, ext, rewriteFor }) 
     // is what every exit below does when the player goes away or a deadline
     // passes.
     const controller = new AbortController();
-    const abort = () => {
-        if (!controller.signal.aborted) {
-            // Guarded because this runs during cleanup, where nothing may throw.
-            // Aborting is best effort: the request is being abandoned anyway.
-            try { controller.abort(); } catch { /* already being abandoned */ }
-        }
-    };
+    // abort() does nothing on a signal that is already aborted, and never
+    // throws: an abort listener that throws is reported asynchronously.
+    const abort = () => controller.abort();
     // 'close' fires whether the client finished or vanished.
     req.on('close', abort);
     // Errors caused by our own abort are expected and not worth logging.
@@ -283,7 +282,8 @@ function upstreamRequestHeaders(req, ext) {
     // A Range on a playlist would yield a partial body that cannot be parsed or
     // rewritten. Players do not range-request playlists; skip it when we already
     // know from the extension that one is coming.
-    const expectPlaylist = String(ext || '').toLowerCase() === 'm3u8';
+    // The extension alone, through the same rule the rewrite uses.
+    const expectPlaylist = looksLikePlaylist(ext);
     if (!expectPlaylist) {
         // Left unset, fetch offers gzip/deflate. An origin that honours that on
         // a byte relay answers a Range with a Content-Range in *compressed*
@@ -466,12 +466,7 @@ async function streamToClient(ctx, { upstream, contentType, mapper, sentRange, s
         // A 206 that starts after byte 0 cannot show #EXTM3U; see hlsMiddleVerdict.
         const middle = upstream.status === 206 && rangeStart(upstream.headers.get('content-range')) > 0;
         try {
-            sniffed = {
-                stream,
-                ...await (middle
-                    ? sniffPlaylistStart(stream, HLS_MID_SNIFF_BYTES, { middle: true })
-                    : sniffPlaylistStart(stream))
-            };
+            sniffed = { stream, ...await sniffPlaylistStart(stream, { middle }) };
         } catch (e) {
             if (!isAbortErr(e)) console.warn(`[proxy] upstream body failed for ${label}: ${e.message}`);
             stream.destroy();

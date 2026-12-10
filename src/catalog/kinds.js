@@ -135,11 +135,11 @@ async function selectCatalogSource(cfg, kind, genre, now = Date.now()) {
     const selectedGenre = genre ? String(genre) : categoryNameOf(categories[0]);
     // Every category with that name, not the first: the manifest offers
     // each name once.
-    const ids = [...new Set(categories
+    const idSet = new Set(categories
         .filter(c => categoryNameOf(c) === selectedGenre)
-        .map(c => String(c.category_id)))];
-    if (!ids.length) return null;
-    const idSet = new Set(ids);
+        .map(c => String(c.category_id)));
+    if (!idSet.size) return null;
+    const ids = [...idSet];
 
     // Unambiguous for any ids, and exactly the old `category:<id>` for one numeric id.
     const selection = `category:${ids.map(encodeURIComponent).sort().join(',')}`;
@@ -148,7 +148,7 @@ async function selectCatalogSource(cfg, kind, genre, now = Date.now()) {
     // category is asked directly. Real providers have answered each of the two
     // calls with a transient empty list while the other worked.
     if (kind.matchCategoryName) {
-        const genreLower = String(selectedGenre || '').toLowerCase();
+        const genreLower = selectedGenre.toLowerCase();
         const all = await kind.loadAll(cfg);
         // The name takes part in the filter below, so it takes part in the selection.
         const scoped = `${selection}${VIEW_KEY_SEP}${genreLower}`;

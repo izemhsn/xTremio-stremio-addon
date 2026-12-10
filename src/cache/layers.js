@@ -11,7 +11,7 @@
 // bounds were set independently and together did not add up to any figure of
 // memory. A new data cache must pass `ledger: CACHE_BUDGET` and weigh its entries,
 // or it sits outside CACHE_MAX_MB.
-const { BoundedMap, CacheBudget } = require('./bounded-map.js');
+const { BoundedMap, CacheBudget, keptForOutage } = require('./bounded-map.js');
 const { estimateBytes } = require('../net/read-capped.js');
 const { normalizeUrl } = require('../helpers.js');
 
@@ -167,8 +167,7 @@ function createStreamListCache() {
             // is being served from still reports — that is when the bounds bite
             // hardest and when losing the list hurts most.
             const inUseFor = Math.max(CACHE_TTL, entry?.ttl || 0);
-            const keptForOutage = typeof entry?.keepUntil === 'number' && entry.keepUntil > Date.now();
-            if (entry && (keptForOutage || entry.ts > Date.now() - inUseFor)) {
+            if (entry && (keptForOutage(entry) || entry.ts > Date.now() - inUseFor)) {
                 const knob = reason === 'global budget'
                     ? 'CACHE_MAX_MB'
                     : 'CACHE_MAX_STREAM_ACCOUNTS or CACHE_MAX_STREAM_MB';
