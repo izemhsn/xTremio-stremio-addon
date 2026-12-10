@@ -202,6 +202,22 @@ function providerHandler(req, res) {
         ].join('\n'));
     }
 
+    // A live playlist with an ad marker. X-ASSET-URI is a different attribute
+    // that happens to end in "URI", and it names a host outside the panel.
+    // EXT-X-MAP puts its URI straight after the colon, the other place a real
+    // URI attribute can start.
+    if (req.url === `/live/${creds}/17.m3u8`) {
+        return sendPlaylist([
+            '#EXTM3U',
+            '#EXT-X-TARGETDURATION:8',
+            '#EXT-X-DATERANGE:ID="ad1",START-DATE="2026-01-01T00:00:00Z",X-ASSET-URI="https://ads.example.net/break.m3u8"',
+            `#EXT-X-MAP:URI="${providerBase}/hls/${creds}/init.mp4"`,
+            '#EXTINF:8.000,',
+            `${providerBase}/hls/${creds}/seg1.ts`,
+            ''
+        ].join('\n'));
+    }
+
     // A movie served as HLS: a complete (VOD) playlist, which a player fetches
     // once and then plays from for the length of the film.
     if (req.url === `/movie/${creds}/20.m3u8`) {
@@ -360,6 +376,17 @@ test('URI="..." attributes are rewritten too', async () => {
     // Other attributes on the same line survive intact.
     expect(out).toMatch(/METHOD=AES-128/);
     expect(out).toMatch(/IV=0x1/);
+});
+
+test('a URI attribute after a comma and a space is still rewritten', async () => {
+    // Not valid HLS, but sloppy panels write it. Missing it would hand the
+    // player the provider's own key URL, credentials and all.
+    const out = await rewriteHlsPlaylist(
+        '#EXT-X-KEY:METHOD=AES-128, URI="http://cdn.test/k.bin"\n',
+        'http://cdn.test/play.m3u8',
+        proxied
+    );
+    expect(out).toBe('#EXT-X-KEY:METHOD=AES-128, URI="PROXY(http://cdn.test/k.bin)"\n');
 });
 
 test('blank lines and CRLF endings are preserved', async () => {
@@ -555,6 +582,20 @@ test('segment links from a live media playlist still expire after the short life
         expect(validAfter(link, HLS_SIGNATURE_TTL_MS - 60 * 1000)).toBe(true);
         expect(validAfter(link, PAST_SHORT_TTL)).toBe(false);
     }
+});
+
+test('an attribute that only ends in URI (X-ASSET-URI) is left alone, not proxied', async () => {
+    // The URI pattern had no left boundary, so it matched the tail of
+    // X-ASSET-URI, tried to proxy the ad server, and refused the whole channel.
+    const res = await get('/proxy/live/17.m3u8');
+    const body = await res.text();
+
+    expect(res.status, body).toBe(200);
+    expect(body).toContain('X-ASSET-URI="https://ads.example.net/break.m3u8"');
+    // The real URI attributes and segment lines are still rewritten.
+    expect(body).toMatch(/^#EXT-X-MAP:URI="http:\/\/127\.0\.0\.1:\d+\/[^"]+\/proxy\/hls\?u=[^"]+"$/m);
+    expect(body).not.toContain(PASSWORD);
+    expect(linksIn(body).length, 'EXT-X-MAP + one segment').toBe(2);
 });
 
 test('a byte relay asks upstream for an unencoded body', async () => {

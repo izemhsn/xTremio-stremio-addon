@@ -176,7 +176,15 @@ const MAX_PLAYLIST_BYTES = 4 * 1024 * 1024;
 // URI="..." appears on EXT-X-KEY, EXT-X-MAP, EXT-X-MEDIA, EXT-X-PART and
 // friends; those are sub-resources exactly like segment lines and leak the
 // same credentials if left alone.
-const HLS_URI_ATTR = /URI="([^"]*)"/gi;
+//
+// URI must be a whole attribute name: it starts right after the tag's ':' or
+// after a ','. Without that boundary the pattern also matched the end of other
+// attributes such as X-ASSET-URI on an EXT-X-DATERANGE ad marker, tried to
+// proxy the ad server, and refused the whole playlist.
+// Spaces after the boundary are allowed: invalid HLS, but sloppy panels write
+// them, and a URI attribute missed here reaches the player with its credentials.
+// Group 1 is the boundary (kept as is), group 2 the URI.
+const HLS_URI_ATTR = /([:,]\s*)URI="([^"]*)"/gi;
 
 // Which lines name a *playlist* rather than a segment or a key. The distinction
 // is carried into the signed link, because the route that later fetches the
@@ -251,8 +259,8 @@ async function rewriteHlsPlaylist(text, baseUrl, toProxyUrl, { deadline = null }
         let cursor = 0;
         let match;
         while ((match = scanner.exec(body)) !== null) {
-            const mapped = await mapUri(match[1], playlist);
-            parts.push(body.slice(cursor, match.index), mapped ? `URI="${mapped}"` : match[0]);
+            const mapped = await mapUri(match[2], playlist);
+            parts.push(body.slice(cursor, match.index), mapped ? `${match[1]}URI="${mapped}"` : match[0]);
             cursor = match.index + match[0].length;
         }
         parts.push(body.slice(cursor));
