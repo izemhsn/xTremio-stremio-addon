@@ -232,6 +232,19 @@ function providerHandler(req, res) {
         ].join('\n'));
     }
 
+    // The same kind of ad marker, but the asset is on the provider itself, so its
+    // URL carries the account's credentials like a segment's would.
+    if (req.url === `/live/${creds}/21.m3u8`) {
+        return sendPlaylist([
+            '#EXTM3U',
+            '#EXT-X-TARGETDURATION:8',
+            `#EXT-X-DATERANGE:ID="ad2",CLASS="com.apple.hls.interstitial",START-DATE="2026-01-01T00:00:00Z",X-ASSET-URI="${providerBase}/hls/${creds}/ad.m3u8"`,
+            '#EXTINF:8.000,',
+            `${providerBase}/hls/${creds}/seg1.ts`,
+            ''
+        ].join('\n'));
+    }
+
     // A movie served as HLS: a complete (VOD) playlist, which a player fetches
     // once and then plays from for the length of the film.
     if (req.url === `/movie/${creds}/20.m3u8`) {
@@ -390,6 +403,20 @@ test('URI="..." attributes are rewritten too', async () => {
     // Other attributes on the same line survive intact.
     expect(out).toMatch(/METHOD=AES-128/);
     expect(out).toMatch(/IV=0x1/);
+});
+
+test('an X-ASSET-URI on the provider itself is proxied, so its credentials never reach the player', async () => {
+    const res = await get('/proxy/live/21.m3u8');
+    const body = await res.text();
+
+    expect(res.status, body).toBe(200);
+    expect(body, `password leaked:\n${body}`).not.toContain(PASSWORD);
+    expect(body).toMatch(/X-ASSET-URI="http:\/\/127\.0\.0\.1:\d+\/[^"]+\/proxy\/hls\?u=[^"]+"/);
+
+    // The asset is an HLS playlist, so its link is signed as one.
+    const link = body.match(/X-ASSET-URI="([^"]+)"/)[1];
+    const q = new URL(link).searchParams;
+    expect(decodeHlsTarget(q.get('u'), q.get('s'), q.get('e'), CFG)?.playlist).toBe(true);
 });
 
 test('a URI attribute after a comma and a space is still rewritten', async () => {

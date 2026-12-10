@@ -186,6 +186,17 @@ const MAX_PLAYLIST_BYTES = 4 * 1024 * 1024;
 // Group 1 is the boundary (kept as is), group 2 the URI.
 const HLS_URI_ATTR = /([:,]\s*)URI="([^"]*)"/gi;
 
+// Client attributes that also hold a link, such as X-ASSET-URI and
+// X-ASSET-LIST on an EXT-X-DATERANGE ad marker. Optional links: one on the
+// provider's own origin is proxied like any other, because it can carry the
+// account's credentials; one elsewhere (an ad server) is left as it is, and
+// does not refuse the playlist the way a real URI the proxy will not sign does.
+// Group 1 is the boundary, group 2 the attribute name, group 3 the link.
+const HLS_OPTIONAL_URI_ATTR = /([:,]\s*)(X-[A-Z0-9-]*-URI|X-ASSET-LIST)="([^"]*)"/gi;
+// An interstitial asset (X-ASSET-URI) is an HLS playlist; the others are not
+// known to be, so they are relayed as bytes, where the sniff refuses a playlist.
+const HLS_OPTIONAL_PLAYLIST_ATTRS = /^X-ASSET-URI$/i;
+
 // Which lines name a *playlist* rather than a segment or a key. The distinction
 // is carried into the signed link, because the route that later fetches the
 // target cannot recover it: a variant playlist need not end in .m3u8 and is
@@ -217,7 +228,9 @@ const HLS_COMPLETE_PLAYLIST = /^\s*#EXT-X-(ENDLIST|PLAYLIST-TYPE:VOD)\b/im;
 // HLS_LONG_SIGNATURE_TTL_MS).
 async function rewriteHlsPlaylist(text, baseUrl, toProxyUrl, { deadline = null } = {}) {
     const complete = HLS_COMPLETE_PLAYLIST.test(text);
-    const mapUri = async (raw, playlist) => {
+    // `optional`: a refused target is left as it is (null) instead of refusing
+    // the playlist; see HLS_OPTIONAL_URI_ATTR.
+    const mapUri = async (raw, playlist, { optional = false } = {}) => {
         // Checked here rather than around the whole pass because this is the only
         // point that awaits: a timer cannot interrupt an await chain, so the loop
         // has to look. Throwing rather than emitting a partly-rewritten playlist
@@ -238,9 +251,10 @@ async function rewriteHlsPlaylist(text, baseUrl, toProxyUrl, { deadline = null }
         }
         if (!['http:', 'https:'].includes(absolute.protocol)) return null;
         const mapped = await toProxyUrl(absolute.toString(), Boolean(playlist), {
-            longLived: Boolean(playlist) || complete
+            longLived: Boolean(playlist) || complete,
+            optional
         });
-        if (mapped) return mapped;
+        if (mapped || optional) return mapped;
         // The mapper refused this target. Leaving the line would hand the player
         // the provider's credential-bearing URL, and dropping it is unsafe (a
         // dropped EXT-X-KEY URI makes encrypted segments look plaintext), so the
@@ -262,6 +276,23 @@ async function rewriteHlsPlaylist(text, baseUrl, toProxyUrl, { deadline = null }
             const mapped = await mapUri(match[2], playlist);
             parts.push(body.slice(cursor, match.index), mapped ? `${match[1]}URI="${mapped}"` : match[0]);
             cursor = match.index + match[0].length;
+        }
+        parts.push(body.slice(cursor));
+        return rewriteOptionalUriAttrs(parts.join(''));
+    };
+
+    // The same walk for HLS_OPTIONAL_URI_ATTR. Run after the one above, on its
+    // output: the two patterns cannot match the same attribute.
+    const rewriteOptionalUriAttrs = async (body) => {
+        const scanner = new RegExp(HLS_OPTIONAL_URI_ATTR.source, HLS_OPTIONAL_URI_ATTR.flags);
+        const parts = [];
+        let cursor = 0;
+        let match;
+        while ((match = scanner.exec(body)) !== null) {
+            const [whole, boundary, name, raw] = match;
+            const mapped = await mapUri(raw, HLS_OPTIONAL_PLAYLIST_ATTRS.test(name), { optional: true });
+            parts.push(body.slice(cursor, match.index), mapped ? `${boundary}${name}="${mapped}"` : whole);
+            cursor = match.index + whole.length;
         }
         parts.push(body.slice(cursor));
         return parts.join('');

@@ -559,7 +559,9 @@ function makeHlsProxyMapper(base, configToken, allowedOrigins) {
     const seen = new Set();
     let warned = false;
     let refusedOrigin = false;
-    return async (absolute, playlist = false, { longLived = false } = {}) => {
+    // `optional` marks a link the playlist can keep unproxied (an ad server named
+    // by X-ASSET-URI): refusing it refuses nothing, so it is not logged as if it did.
+    return async (absolute, playlist = false, { longLived = false, optional = false } = {}) => {
         let url;
         try {
             url = new URL(absolute);
@@ -572,7 +574,7 @@ function makeHlsProxyMapper(base, configToken, allowedOrigins) {
         // assertSafeOutboundUrl alone would admit every public host.
         if (!(allowedOrigins && allowedOrigins.has(origin))
             && !HLS_TARGET_ALLOWED_HOSTS.has(url.hostname.toLowerCase())) {
-            if (!refusedOrigin) {
+            if (!refusedOrigin && !optional) {
                 refusedOrigin = true;
                 console.warn(
                     `[proxy] playlist names ${origin}, which is neither the account's panel nor the ` +
