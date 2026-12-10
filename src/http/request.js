@@ -24,16 +24,26 @@ const HOST = process.env.HOST || '0.0.0.0';
 // go into every install link as is.
 function parsePublicUrl(raw, log = console) {
     if (raw === undefined || raw === '') return null; // not set
-    const value = String(raw).trim();
-    // normalizeUrl throws on a blank value and adds http:// when there is no scheme.
-    const normalized = value ? normalizeUrl(value) : '';
-    if (!normalized || !URL.canParse(normalized) || !new URL(normalized).hostname) {
+    const normalized = usablePublicUrl(String(raw).trim());
+    if (!normalized) {
         log.warn(
             `[config] PUBLIC_URL ${JSON.stringify(raw)} is not a valid http(s) URL; ignoring it ` +
             'and building install links from the request Host.'
         );
-        return null;
     }
+    return normalized;
+}
+
+// The normalized URL, or null. Checked before normalizeUrl, which strips
+// trailing slashes and then throws on what is left (so "/" crashed the server),
+// and which puts http:// in front of anything without an http(s) scheme (so
+// "ftp://addon.example" became "http://ftp://addon.example").
+function usablePublicUrl(value) {
+    if (!value.replace(/\/+$/, '')) return null;
+    const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(value);
+    if (scheme && !/^https?$/i.test(scheme[1])) return null;
+    const normalized = normalizeUrl(value);
+    if (!URL.canParse(normalized) || !new URL(normalized).hostname) return null;
     return normalized;
 }
 const PUBLIC_URL = parsePublicUrl(process.env.PUBLIC_URL);
@@ -127,6 +137,7 @@ module.exports = {
     PORT,
     HOST,
     PUBLIC_URL,
+    parsePublicUrl,
     warnOnUnpinnedBaseUrl,
     SAFE_HOST,
     TRUST_PROXY_HOPS,

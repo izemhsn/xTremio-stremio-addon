@@ -22,6 +22,7 @@ const {
     configSecretProblems,
     enforceConfigSecretPolicy,
     warnOnUnpinnedBaseUrl,
+    parsePublicUrl,
     corsApplies,
     deriveConfigKey,
     CONFIG_TOKEN_VERSION,
@@ -255,25 +256,55 @@ test('a production boot without PUBLIC_URL warns and still serves', () => {
     expect(output, 'it warned and carried on').toMatch(/Addon running at/);
 });
 
-test('a blank or malformed PUBLIC_URL is ignored with a warning, not fatal', () => {
-    // A blank value (an empty-but-quoted entry in a compose file) used to throw
-    // at module load, and a malformed one went into every install link as is.
-    for (const value of ['   ', 'http://bad host']) {
-        let output = '';
-        try {
-            output = execFileSync(process.execPath, [INDEX], {
-                env: { ...process.env, PUBLIC_URL: value, CONFIG_SECRET: 'x'.repeat(48), PORT: '0', HOST: '127.0.0.1' },
-                encoding: 'utf8',
-                stdio: 'pipe',
-                timeout: 3000
-            });
-        } catch (e) {
-            output = (e.stdout || '') + (e.stderr || '');
-            expect(e.status, `PUBLIC_URL=${JSON.stringify(value)} must not stop the server:\n${output}`).not.toBe(1);
-        }
-        expect(output, JSON.stringify(value)).toMatch(/PUBLIC_URL .* is not a valid http\(s\) URL/);
-        expect(output, JSON.stringify(value)).toMatch(/Addon running at/);
+test('a blank or invalid PUBLIC_URL is ignored with a warning, never thrown or used', () => {
+    // A blank value (an empty-but-quoted entry in a compose file) or one made
+    // only of slashes threw at module load; a malformed one, or one with another
+    // scheme (turned into http://ftp://...), went into every install link as is.
+    for (const value of ['   ', '/', '//', 'http://bad host', 'ftp://addon.example', 'javascript://addon.example']) {
+        const log = collect();
+        let result;
+        expect(() => { result = parsePublicUrl(value, log); }, JSON.stringify(value)).not.toThrow();
+        expect(result, JSON.stringify(value)).toBeNull();
+        expect(log.entries.length, `${JSON.stringify(value)} is warned about once`).toBe(1);
+        expect(log.entries[0][1]).toMatch(/PUBLIC_URL .* is not a valid http\(s\) URL/);
     }
+
+    // Unset says nothing; valid values are kept, normalized as before.
+    for (const [value, expected] of [
+        [undefined, null],
+        ['', null],
+        ['https://addon.example/', 'https://addon.example'],
+        ['addon.example', 'http://addon.example'],
+        ['HTTPS://Addon.example:8443', 'https://Addon.example:8443']
+    ]) {
+        const log = collect();
+        expect(parsePublicUrl(value, log), JSON.stringify(value)).toBe(expected);
+        expect(log.entries, JSON.stringify(value)).toStrictEqual([]);
+    }
+});
+
+test('a boot with an invalid PUBLIC_URL starts the server instead of crashing', async () => {
+    // The unit test above covers the values; this shows the bootstrap goes
+    // through it. Stopped as soon as it is up, rather than after a fixed wait.
+    const { spawn } = require('node:child_process');
+    const child = spawn(process.execPath, [INDEX], {
+        env: { ...process.env, PUBLIC_URL: '/', CONFIG_SECRET: 'x'.repeat(48), PORT: '0', HOST: '127.0.0.1' },
+        stdio: ['ignore', 'pipe', 'pipe']
+    });
+    let output = '';
+    const outcome = await new Promise((resolve) => {
+        const timer = setTimeout(() => resolve('timed out'), 20000);
+        const onData = (d) => {
+            output += d;
+            if (/Addon running at/.test(output)) { clearTimeout(timer); resolve('started'); }
+        };
+        child.stdout.on('data', onData);
+        child.stderr.on('data', onData);
+        child.on('exit', (code) => { clearTimeout(timer); resolve(`exited with ${code}`); });
+    });
+    child.kill();
+    expect(outcome, output).toBe('started');
+    expect(output).toMatch(/PUBLIC_URL "\/" is not a valid http\(s\) URL/);
 });
 
 // --- L9: CORS scope --------------------------------------------------------
