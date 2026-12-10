@@ -171,10 +171,16 @@ class BoundedMap extends Map {
     // ttl never shortens the sweep — those entries stop being served on their
     // own ttl and are reclaimed here on the map's, exactly as before — so this
     // only ever keeps an entry that something deliberately asked to keep.
+    //
+    // `keepUntil` (an absolute time) does the same job for the whole stale
+    // window. The ttl extension only reaches one retry interval past the last
+    // failed request, so a sweep that ran later than that, with no request in
+    // between, still deleted the copy an outage was being served from.
     sweep(now = Date.now()) {
         if (!this.maxAgeMs) return 0;
         let dropped = 0;
         for (const [key, entry] of this) {
+            if (typeof entry?.keepUntil === 'number' && entry.keepUntil > now) continue;
             const maxAge = Math.max(this.maxAgeMs, typeof entry?.ttl === 'number' ? entry.ttl : 0);
             if (entry && typeof entry.ts === 'number' && entry.ts <= now - maxAge) {
                 super.delete(key);

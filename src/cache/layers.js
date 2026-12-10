@@ -167,7 +167,8 @@ function createStreamListCache() {
             // is being served from still reports — that is when the bounds bite
             // hardest and when losing the list hurts most.
             const inUseFor = Math.max(CACHE_TTL, entry?.ttl || 0);
-            if (entry && entry.ts > Date.now() - inUseFor) {
+            const keptForOutage = typeof entry?.keepUntil === 'number' && entry.keepUntil > Date.now();
+            if (entry && (keptForOutage || entry.ts > Date.now() - inUseFor)) {
                 const knob = reason === 'global budget'
                     ? 'CACHE_MAX_MB'
                     : 'CACHE_MAX_STREAM_ACCOUNTS or CACHE_MAX_STREAM_MB';
@@ -282,6 +283,10 @@ function createStreamListCache() {
                     const age = Date.now() - stale.ts;
                     if (age >= CACHE_STALE_MAX_AGE_MS) throw e;
                     stale.ttl = Math.min(age + CACHE_FAILURE_TTL, CACHE_STALE_MAX_AGE_MS);
+                    // The ttl only schedules the retry. This keeps the copy past
+                    // the periodic sweep for the rest of the stale window, so a
+                    // quiet minute during an outage does not lose it.
+                    stale.keepUntil = stale.ts + CACHE_STALE_MAX_AGE_MS;
                     console.warn(
                         `[cache] upstream list failed (${e.message}); serving ${stale.data.length} ` +
                         `stale items, retrying in ${CACHE_FAILURE_TTL / 1000}s`
