@@ -33,7 +33,9 @@ async function getManifest(cfg = null) {
         }
 
         const genresOf = (key) =>
-            [...new Set((cats[key] || []).map(c => c.category_name).filter(Boolean))];
+            // As strings: an all-digit name can arrive as a JSON number, and genre
+            // options (and what Stremio sends back) are strings.
+            [...new Set((cats[key] || []).map(c => c.category_name).filter(Boolean).map(String))];
 
         // A genre is only offered when there is something to pick. Stremio reads
         // `isRequired: true` as "the client must supply one of these options",
