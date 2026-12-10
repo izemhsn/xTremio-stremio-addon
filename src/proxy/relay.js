@@ -98,6 +98,7 @@ const RANGE_UNIT = /^(?:bytes|none)$/i;
 
 // Every HLS playlist starts with this tag, on the first line.
 const HLS_BODY_TAG = '#EXTM3U';
+const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf]);
 
 // Whether what has arrived so far begins that tag, cannot, or is still only the
 // start of it. `more` is what makes the sniff below safe on a live stream: a body
@@ -120,7 +121,15 @@ function sniffPlaylistStart(stream, maxBytes = HLS_SNIFF_BYTES) {
         const chunks = [];
         const prefix = Buffer.alloc(maxBytes);
         let filled = 0;
-        const verdict = () => hlsPrefixVerdict(prefix.subarray(0, filled).toString('utf8'));
+        const verdict = () => {
+            const bytes = prefix.subarray(0, filled);
+            // A byte-order mark split across chunks: EF or EF BB alone decode
+            // to U+FFFD, which would rule the body out before the rest of the
+            // mark and the #EXTM3U after it arrive. Wait for more instead.
+            if (bytes.length > 0 && bytes.length < UTF8_BOM.length
+                && bytes.equals(UTF8_BOM.subarray(0, bytes.length))) return 'more';
+            return hlsPrefixVerdict(bytes.toString('utf8'));
+        };
         const finish = (err, ended, playlist) => {
             stream.off('readable', onReadable);
             stream.off('end', onEnd);

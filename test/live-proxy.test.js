@@ -124,6 +124,20 @@ function providerHandler(req, res) {
         return res.end(body);
     }
 
+    // A playlist on a .ts path whose byte-order mark arrives split: the first
+    // network chunk is only its first byte (0xEF). Decoded alone, that byte is
+    // U+FFFD, which the sniff read as "not a playlist".
+    if (req.url === `/live/${creds}/18.ts`) {
+        const rest = Buffer.concat([
+            Buffer.from([0xbb, 0xbf]),
+            Buffer.from(`#EXTM3U\n#EXTINF:8.000,\n${providerBase}/hls/${creds}/seg1.ts\n`, 'utf8')
+        ]);
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+        res.write(Buffer.from([0xef]));
+        setTimeout(() => res.end(rest), 50);
+        return;
+    }
+
     // A real ranged answer for a transport stream: what most 206s on this
     // route look like, and what the playlist sniff must let through intact.
     if (req.url === `/live/${creds}/16.ts`) {
@@ -899,6 +913,14 @@ test('a playlist served as a 206 on a .ts path is refused, not relayed', async (
 
     expect(body, `password leaked in a relayed body:\n${body}`).not.toContain(PASSWORD);
     expect(body, 'username leaked in a relayed body').not.toContain(USERNAME);
+    expect(res.status).toBe(502);
+});
+
+test('a playlist whose byte-order mark arrives split across chunks is still refused', async () => {
+    const res = await get('/proxy/live/18.ts');
+    const body = await res.text();
+
+    expect(body, `password leaked in a relayed body:\n${body}`).not.toContain(PASSWORD);
     expect(res.status).toBe(502);
 });
 
