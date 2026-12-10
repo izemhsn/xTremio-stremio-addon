@@ -323,9 +323,13 @@ async function rewriteHlsPlaylist(text, baseUrl, toProxyUrl, { deadline = null }
         // trimStart, not startsWith alone: a tag with spaces in front of it is
         // still a tag. Read as a URI, it would resolve to the playlist's own URL
         // plus a fragment and replace the tag with a proxy link.
-        if (body.trimStart().startsWith('#')) {
-            out.push(await rewriteUriAttrs(body, HLS_PLAYLIST_URI_TAGS.test(body)) + cr);
-            if (HLS_STREAM_INF_TAG.test(body)) nextUriIsPlaylist = true;
+        const tag = body.trimStart();
+        if (tag.startsWith('#')) {
+            // Which tag it is is read from `tag` too: the patterns start with ^#,
+            // so on the indented line they never matched, and a variant named by
+            // an indented STREAM-INF was signed as a segment.
+            out.push(await rewriteUriAttrs(body, HLS_PLAYLIST_URI_TAGS.test(tag)) + cr);
+            if (HLS_STREAM_INF_TAG.test(tag)) nextUriIsPlaylist = true;
             continue;
         }
 

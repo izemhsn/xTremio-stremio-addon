@@ -277,6 +277,18 @@ function providerHandler(req, res) {
         ].join('\n'));
     }
 
+    // The same master playlist with its tags indented. A tag with leading spaces
+    // is still a tag, and it still says the next line is a playlist.
+    if (req.url === `/live/${creds}/22.m3u8`) {
+        return sendPlaylist([
+            '#EXTM3U',
+            '  #EXT-X-STREAM-INF:BANDWIDTH=1200000',
+            `${providerBase}/hls/${creds}/chunklist_dvr`,
+            `  #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="en",URI="${providerBase}/hls/${creds}/chunklist_dvr"`,
+            ''
+        ].join('\n'));
+    }
+
     // An .m3u8 path with a content type that says nothing, so only the path can
     // identify it.
     if (req.url === `/hls/${creds}/plain.m3u8`) {
@@ -738,6 +750,24 @@ test('a variant playlist with no extension and a text/plain type is rewritten', 
     expect(body, 'no credentials reach the player').not.toContain(PASSWORD);
     expect(body).not.toContain(USERNAME);
     expect(body, 'its segment was rewritten in turn').toContain('/proxy/hls?u=');
+});
+
+test('an indented STREAM-INF or MEDIA tag still makes its link a playlist, which plays', async () => {
+    // Tags with leading spaces were recognised as tags, but the patterns that
+    // say "the next URI is a playlist" start with ^#, so they never matched them.
+    // The extension-less variant was signed as a segment, and fetching it gave
+    // 502 "playlist on a segment path".
+    const master = await (await get('/proxy/live/22.m3u8')).text();
+    const variantLink = master.split('\n').find(l => l.startsWith(base));
+    const mediaLink = master.match(/URI="([^"]+)"/)[1];
+
+    for (const [what, link] of [['STREAM-INF variant', variantLink], ['EXT-X-MEDIA rendition', mediaLink]]) {
+        const res = await realFetch(link);
+        const body = await res.text();
+        expect(res.status, `${what}: ${body}`).toBe(200);
+        expect(body, `${what}: rewritten in turn`).toContain('/proxy/hls?u=');
+        expect(body).not.toContain(PASSWORD);
+    }
 });
 
 test('the kind a link carries is the playlist structure, not a guess', async () => {
