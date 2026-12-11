@@ -299,7 +299,8 @@ test('a copy whose episodes are cut into parts gets no links, in season 1 either
 });
 
 test('past the end of a one-season copy there is nothing to renumber', async () => {
-    // S2E12 is episode 43; the ESUB copy stops at 41 and the Arabic one at S2E10.
+    // S2E12 is episode 43; the ESUB copy stops at 41, the 'Sea (2025)' copy at
+    // S2E10, and the Dubbed copy is cut into parts.
     const { body } = await get('/stream/series/tt38647499:2:12.json');
     expect(body).toEqual({ streams: [] });
 });
