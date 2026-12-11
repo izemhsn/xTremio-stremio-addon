@@ -5,6 +5,7 @@
 const {
     parseRuntimeMinutes,
     countSeasonEpisodes,
+    seasonFirstEpisodes,
     episodeMinutes,
     looksSplit,
     runningEpisodeNumber,
@@ -55,6 +56,29 @@ describe('countSeasonEpisodes', () => {
         expect(countSeasonEpisodes(videos)).toEqual({ 1: 2, 2: 1 });
     });
 
+    // Review finding: an off-by-one here makes a renumbered copy play the
+    // neighbouring episode.
+    test('an episode 0 (a pilot) inside a season is not counted', () => {
+        const videos = [0, 1, 2, 3].map(episode => ({ season: 1, episode }));
+        expect(countSeasonEpisodes(videos)).toEqual({ 1: 3 });
+    });
+
+    test('a gap in Cinemeta\'s list does not shorten the season', () => {
+        // Episode 2 missing from Cinemeta: the season still ends at episode 4.
+        const videos = [1, 3, 4].map(episode => ({ season: 1, episode }));
+        expect(countSeasonEpisodes(videos)).toEqual({ 1: 4 });
+    });
+
+    test('a season numbered on from the last (27 to 61) is 35 long, not 61', () => {
+        // Ertuğrul on Cinemeta: season 1 is 1..26, season 2 is 27..61.
+        const videos = [
+            ...Array.from({ length: 26 }, (_, i) => ({ season: 1, episode: i + 1 })),
+            ...Array.from({ length: 35 }, (_, i) => ({ season: 2, episode: i + 27 }))
+        ];
+        expect(countSeasonEpisodes(videos)).toEqual({ 1: 26, 2: 35 });
+        expect(seasonFirstEpisodes(videos)).toEqual({ 1: 1, 2: 27 });
+    });
+
     test('anything that is not a list is no counts', () => {
         expect(countSeasonEpisodes(undefined)).toEqual({});
     });
@@ -101,6 +125,14 @@ describe('runningEpisodeNumber', () => {
         expect(runningEpisodeNumber({ 1: 36, 2: 37, 3: 28 }, 3, 28)).toBe(101);
     });
 
+    test('counts from where Cinemeta starts the season', () => {
+        // Season 2 numbered 27..61: its episode 27 is the 27th of the show.
+        expect(runningEpisodeNumber({ 1: 26, 2: 35 }, 2, 27, { 1: 1, 2: 27 })).toBe(27);
+        expect(runningEpisodeNumber({ 1: 26, 2: 35 }, 2, 61, { 1: 1, 2: 27 })).toBe(61);
+        // Below the season's first episode is not an episode of the season.
+        expect(runningEpisodeNumber({ 1: 26, 2: 35 }, 2, 3, { 1: 1, 2: 27 })).toBeNull();
+    });
+
     test('is unknown when Cinemeta does not list an earlier season', () => {
         expect(runningEpisodeNumber({ 2: 12 }, 2, 1)).toBeNull();
     });
@@ -110,6 +142,23 @@ describe('findEpisode', () => {
     test('a copy with the season finds the episode there', () => {
         const info = { episodes: { 1: episodes(31, 150, 100), 2: episodes(10, 150, 200) } };
         expect(findEpisode(info, SHOW, 2, 3).episode.id).toBe('202');
+    });
+
+    test('a pilot numbered 0 on Cinemeta does not shift the renumbering', () => {
+        // Cinemeta: S1E0 (pilot), S1E1..31, S2E1..12. S2E1 is still episode 32.
+        const videos = [
+            ...Array.from({ length: 32 }, (_, i) => ({ season: 1, episode: i })),
+            ...Array.from({ length: 12 }, (_, i) => ({ season: 2, episode: i + 1 }))
+        ];
+        const show = { seasonCounts: countSeasonEpisodes(videos), runtimeMinutes: 150 };
+        const info = { episodes: { 1: episodes(41, 150, 100) } };
+        expect(findEpisode(info, show, 2, 1).episode.episode_num).toBe(32);
+    });
+
+    test('a show numbered on across seasons is renumbered from where each season starts', () => {
+        const show = { seasonCounts: { 1: 26, 2: 35 }, seasonStarts: { 1: 1, 2: 27 }, runtimeMinutes: 120 };
+        const info = { episodes: { 1: episodes(61, 120, 100) } };
+        expect(findEpisode(info, show, 2, 27).episode.episode_num).toBe(27);
     });
 
     test('a copy that lists the whole show as season 1 finds S2E1 as its episode 32', () => {

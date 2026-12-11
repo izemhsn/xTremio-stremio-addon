@@ -48,21 +48,45 @@ function parseRuntimeMinutes(value) {
     return minutes > 0 ? minutes : null;
 }
 
-// How many episodes each season has on Cinemeta, from its `videos` list:
-// { 1: 31, 2: 12 }. Season 0 is specials, which panels do not count in their
-// running numbers, so it is left out.
-function countSeasonEpisodes(videos) {
-    const seasons = new Map();
+// The first and last episode number of each season on Cinemeta, from its
+// `videos` list: { 1: { first: 1, last: 31 }, 2: { first: 1, last: 12 } }.
+// Season 0 is specials, which panels do not count in their running numbers, so
+// it is left out; so is an episode 0 (a pilot), which is not one of the
+// numbered episodes.
+function seasonRanges(videos) {
+    const ranges = {};
     for (const video of Array.isArray(videos) ? videos : []) {
         const season = Number(video?.season);
         const episode = Number(video?.episode);
-        if (!Number.isInteger(season) || season < 1 || !Number.isInteger(episode)) continue;
-        if (!seasons.has(season)) seasons.set(season, new Set());
-        seasons.get(season).add(episode);
+        if (!Number.isInteger(season) || season < 1 || !Number.isInteger(episode) || episode < 1) continue;
+        const range = ranges[season] || (ranges[season] = { first: episode, last: episode });
+        range.first = Math.min(range.first, episode);
+        range.last = Math.max(range.last, episode);
     }
+    return ranges;
+}
+
+// How many episodes each season has on Cinemeta: { 1: 31, 2: 12 }.
+//
+// A season's length is the span of its episode numbers, not how many entries
+// it has: an episode missing from Cinemeta's list is still part of the season,
+// and some shows are numbered on across seasons (Ertuğrul's season 2 is
+// episodes 27 to 61: 35 long). Either way, a wrong length would shift every
+// running number after it, and a renumbered copy would play another episode.
+function countSeasonEpisodes(videos) {
     const counts = {};
-    for (const [season, episodes] of seasons) counts[season] = episodes.size;
+    for (const [season, { first, last }] of Object.entries(seasonRanges(videos))) {
+        counts[season] = last - first + 1;
+    }
     return counts;
+}
+
+// The first episode number of each season on Cinemeta: { 1: 1, 2: 27 } for a
+// show numbered on across seasons, 1 for most.
+function seasonFirstEpisodes(videos) {
+    const starts = {};
+    for (const [season, { first }] of Object.entries(seasonRanges(videos))) starts[season] = first;
+    return starts;
 }
 
 // One panel episode's length in minutes, or null. `duration_secs` is the exact
@@ -122,10 +146,15 @@ function hasTooManyEpisodes(episodes, cinemetaCount) {
 }
 
 // Cinemeta's S<season>E<episode> counted from the first episode of season 1:
-// S2E1 of a show with 31 episodes in season 1 is 32. Null when Cinemeta does not
-// list one of the earlier seasons, since the count would then be wrong.
-function runningEpisodeNumber(seasonCounts, season, episode) {
-    let number = episode;
+// S2E1 of a show with 31 episodes in season 1 is 32. `seasonStarts` is where
+// Cinemeta starts each season's numbering (1 unless the show is numbered on
+// across seasons, see seasonFirstEpisodes). Null when Cinemeta does not list one
+// of the earlier seasons, since the count would then be wrong, or when the
+// episode is below its season's first.
+function runningEpisodeNumber(seasonCounts, season, episode, seasonStarts) {
+    const first = seasonStarts?.[season] ?? 1;
+    if (episode < first) return null;
+    let number = episode - first + 1;
     for (let earlier = 1; earlier < season; earlier++) {
         const count = seasonCounts?.[earlier];
         if (!count) return null;
@@ -153,7 +182,8 @@ function episodeNumbered(episodes, number) {
 }
 
 // Cinemeta's S<season>E<episode> in one copy of the series.
-// `show` is what Cinemeta says about the series: { seasonCounts, runtimeMinutes }.
+// `show` is what Cinemeta says about the series:
+// { seasonCounts, seasonStarts, runtimeMinutes }.
 // Returns { episode, why }: the panel's episode entry or null, and, when a copy
 // was passed over for a reason worth logging, that reason.
 function findEpisode(info, show, season, episode) {
@@ -184,7 +214,7 @@ function findEpisode(info, show, season, episode) {
     // More episodes than the whole show has: they are not the show's episodes
     // (parts, or extras), so their numbers cannot be trusted.
     if (!total || distinctEpisodeCount(all) > total) return { episode: null, why: null };
-    const number = runningEpisodeNumber(show.seasonCounts, season, episode);
+    const number = runningEpisodeNumber(show.seasonCounts, season, episode, show.seasonStarts);
     if (number === null) return { episode: null, why: null };
     return { episode: episodeNumbered(all, number), why: null };
 }
@@ -195,6 +225,7 @@ module.exports = {
     SPLIT_MIN_EXTRA_EPISODES,
     parseRuntimeMinutes,
     countSeasonEpisodes,
+    seasonFirstEpisodes,
     episodeMinutes,
     looksSplit,
     distinctEpisodeCount,

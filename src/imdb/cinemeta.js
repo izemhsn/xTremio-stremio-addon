@@ -19,7 +19,7 @@ const { readJsonCapped } = require('../net/read-capped.js');
 const { createKeyedCache, CACHE_BUDGET, CACHE_FAILURE_TTL } = require('../cache/layers.js');
 const { parseYear } = require('../xtream/data.js');
 const { isProgrammingError } = require('../http/errors.js');
-const { countSeasonEpisodes, parseRuntimeMinutes } = require('./episodes.js');
+const { countSeasonEpisodes, seasonFirstEpisodes, parseRuntimeMinutes } = require('./episodes.js');
 
 const IMDB_STREAMS = process.env.IMDB_STREAMS !== 'false';
 
@@ -111,6 +111,7 @@ async function fetchCinemetaMeta(type, imdbId) {
         return {
             ...found,
             seasonCounts: countSeasonEpisodes(meta.videos),
+            seasonStarts: seasonFirstEpisodes(meta.videos),
             runtimeMinutes: parseRuntimeMinutes(meta.runtime)
         };
     } catch (e) {
