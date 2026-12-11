@@ -13,6 +13,7 @@ const { router: manifestRoutes } = require('./routes/manifest.js');
 const { router: configureRoutes } = require('./routes/configure.js');
 const { router: catalogRoutes } = require('./routes/catalog.js');
 const { router: metaRoutes } = require('./routes/meta.js');
+const { router: imdbStreamRoutes } = require('./routes/imdb-stream.js');
 const { router: streamRoutes } = require('./routes/stream.js');
 const { router: proxyRoutes } = require('./routes/proxy.js');
 const { router: healthRoutes } = require('./routes/health.js');
@@ -33,6 +34,8 @@ app.use(configureRoutes);
 app.use(manifestRoutes);
 app.use(catalogRoutes);
 app.use(metaRoutes);
+// Cinemeta (tt...) ids only; it passes every other id on to streamRoutes.
+app.use(imdbStreamRoutes);
 app.use(streamRoutes);
 
 // The playback URLs handed out by the stream route.

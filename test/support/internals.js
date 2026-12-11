@@ -30,6 +30,8 @@ module.exports = {
     ...require('../../src/net/read-capped.js'),
     ...require('../../src/xtream/client.js'),
     ...require('../../src/xtream/data.js'),
+    ...require('../../src/imdb/cinemeta.js'),
+    ...require('../../src/imdb/match.js'),
     ...require('../../src/pages/configure.js'),
     ...require('../../src/pages/landing.js'),
     HEALTH_MAX_EVENT_LOOP_LAG_MS: require('../../src/routes/health.js').HEALTH_MAX_EVENT_LOOP_LAG_MS,

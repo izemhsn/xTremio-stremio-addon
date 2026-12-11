@@ -11,6 +11,7 @@
 // kept it added seven duplicate search rows beside the two real ones.
 const { getCategories } = require('./xtream/data.js');
 const { categoryNameOf } = require('./helpers.js');
+const { IMDB_STREAMS } = require('./imdb/cinemeta.js');
 
 const ADDON_ID = 'org.xtremio.addon';
 // Read rather than restated, so a release cannot bump one and not the other.
@@ -92,7 +93,17 @@ async function getManifest(cfg = null) {
         version: ADDON_VERSION,
         name: 'xTremio',
         description: 'xTremio addon for Stremio',
-        resources: ['catalog', 'meta', 'stream'],
+        resources: [
+            'catalog',
+            'meta',
+            'stream',
+            // Streams (only streams) for Cinemeta's movies and episodes; see
+            // src/routes/imdb-stream.js. An extra entry rather than a change to
+            // the ones above: Stremio uses any entry that matches, so xtremio_*
+            // ids match exactly as before, and `meta` is not claimed for `tt`
+            // ids, which keeps Cinemeta's own detail pages.
+            ...(IMDB_STREAMS ? [{ name: 'stream', types: ['movie', 'series'], idPrefixes: ['tt'] }] : [])
+        ],
         types: ['Live TV', 'XT-Movies', 'XT-Series', 'series'],
         catalogs,
         idPrefixes: ['xtremio_live_', 'xtremio_movie_', 'xtremio_series_', 'xtremio_episode_'],

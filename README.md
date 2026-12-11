@@ -296,6 +296,8 @@ To set one just for a single run: `PORT=4000 npm start` (in PowerShell:
 | `HOST` | `0.0.0.0` | The network address to listen on (`0.0.0.0` means all). |
 | `ALLOWED_PANEL_HOSTS` | *(any provider)* | Comma-separated list of provider hostnames this server accepts. |
 | `LOG_REQUESTS` | `false` | Set to `true` to log every meta and stream request, and every call to the provider. Errors are always logged. |
+| `IMDB_STREAMS` | `true` | Adds xTremio play links to movies and episodes in Stremio's own catalogs (Cinemeta), when your provider has the same title. Set to `false` to turn this off. |
+| `CINEMETA_URL` | `https://v3-cinemeta.strem.io` | Where titles are looked up for `IMDB_STREAMS`. Only change it if you run your own Cinemeta copy. |
 | `ALLOW_PRIVATE_NETWORKS` | `false` | Set to `true` to allow a provider on your local network (like `192.168.x.x`). **For development only:** it turns off the check that stops people using your server to reach private addresses. |
 
 <details>
@@ -382,6 +384,11 @@ the provider every time. When a limit is reached, the oldest entries are removed
 - **Live TV** channels come in two formats: HLS (`.m3u8`) and MPEG-TS (`.ts`). If one
   doesn't play, try the other.
 - **Series** show every episode, grouped by season.
+- **Stremio's own catalogs (Cinemeta):** when you open a movie or an episode there,
+  xTremio adds a play link for each copy your provider has (for example "EN - …" and
+  "FR - …"). Titles are found by their TMDB id, or by name and year when the provider
+  gives no TMDB id. If you installed the addon before this feature, install it again
+  with the same link so Stremio picks it up.
 
 ---
 
@@ -438,7 +445,7 @@ like `/<token>/proxy/...` on your server:
 | `/:config/manifest.json` | Addon description for one account, with its genres |
 | `/:config/catalog/:type/:id/:extra?.json` | Catalog items |
 | `/:config/meta/:type/:id.json` | Details of one channel, movie or series |
-| `/:config/stream/:type/:id.json` | Stream links for one item |
+| `/:config/stream/:type/:id.json` | Stream links for one item. Also answers Cinemeta ids (`movie/tt1375666`, `series/tt0903747:1:2`) |
 | `/:config/proxy/:kind/:file` | Streams movies, episodes and live channels |
 | `/:config/proxy/hls` | Streams the parts of a live HLS stream |
 
@@ -513,7 +520,8 @@ src/
   helpers.js        Small shared helpers: URLs, ids, value conversions
 
   routes/           One file per endpoint. Start here to follow a request
-                    (catalog, meta, stream, proxy, configure, manifest, health)
+                    (catalog, meta, stream, imdb-stream, proxy, configure,
+                    manifest, health)
   http/             Shared by the routes: CORS, errors, client IP and base URL,
                     catalog "extra" parsing, cache headers
   pages/            The HTML of the home and /configure pages
@@ -522,6 +530,7 @@ src/
                     allowed providers, login check, /configure rate limit
   xtream/           Talking to the Xtream provider, and caching its answers
   catalog/          Building catalogs: kinds, sorting, filtering, pages
+  imdb/             Cinemeta (IMDb) ids: looking up a title, finding it on the provider
   proxy/            Streaming through the addon, and rewriting HLS playlists
   net/              Safe outgoing requests: blocks private addresses, DNS, size limits
   cache/            Memory caches with size limits

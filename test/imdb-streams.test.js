@@ -1,0 +1,221 @@
+// GET /:config/stream/:type/tt....json — xTremio streams for Cinemeta movies
+// and episodes — against a fake panel and a fake Cinemeta, both answered by a
+// stubbed global.fetch. Also checks that the existing xtremio_* stream route is
+// still the one answering its own ids.
+process.env.CONFIG_SECRET = 'test-secret-for-unit-tests';
+process.env.ALLOW_PRIVATE_NETWORKS = 'true';
+process.env.CINEMETA_URL = 'http://cinemeta.test';
+
+const {
+    app,
+    encodeConfig,
+    catCache,
+    vodStreamsCache,
+    seriesStreamsCache,
+    seriesInfoCache,
+    vodInfoCache,
+    cinemetaCache
+} = require('./support/internals.js');
+
+const realFetch = global.fetch;
+
+const PASSWORD = 'hunter2-test-pass';
+const CFG = encodeConfig({
+    serverUrl: 'http://provider.test:8080',
+    username: 'alice',
+    password: PASSWORD
+});
+
+const VOD = [
+    { stream_id: 12, name: 'FR - Inception - 2010', tmdb: '27205', container_extension: 'mp4' },
+    { stream_id: 11, name: 'EN - Inception (2010)', tmdb: '27205', container_extension: 'mkv' },
+    { stream_id: 13, name: 'Interstellar', tmdb: '157336', container_extension: 'mkv' },
+    { stream_id: 14, name: 'EN - Old Movie (1999)', container_extension: 'avi' }
+];
+
+const SERIES = [
+    { series_id: 21, name: 'Breaking Bad_sub', tmdb: '1396' },
+    { series_id: 22, name: 'Breaking Bad-eng', tmdb: '1396' }
+];
+
+const SERIES_INFO = {
+    21: { episodes: { 1: [{ id: '501', episode_num: 1, container_extension: 'mkv' }, { id: '502', episode_num: 2, container_extension: 'mkv' }] } },
+    // A padded season key and a string episode number, as some panels send.
+    22: { episodes: { '01': [null, { id: '601', episode_num: '2', container_extension: 'mp4' }] } }
+};
+
+const CINEMETA = {
+    'movie/tt1375666': { meta: { name: 'Inception', year: '2010', moviedb_id: 27205 } },
+    'movie/tt0000014': { meta: { name: 'Old Movie', year: '1999' } },
+    'movie/tt9999999': { meta: { name: 'Nothing Here', year: '2020', moviedb_id: 1 } },
+    'series/tt0903747': { meta: { name: 'Breaking Bad', year: '2008–2013', moviedb_id: 1396 } }
+};
+
+let calls;
+
+function reply(payload, status = 200) {
+    return { ok: status >= 200 && status < 300, status, headers: { get: () => null }, json: async () => payload };
+}
+
+function stub({ cinemetaStatus = 200 } = {}) {
+    calls = [];
+    global.fetch = async (input) => {
+        const url = new URL(String(input));
+        calls.push(url);
+        if (url.hostname === 'cinemeta.test') {
+            if (cinemetaStatus !== 200) return reply(null, cinemetaStatus);
+            const key = url.pathname.replace(/^\/meta\//, '').replace(/\.json$/, '');
+            return reply(CINEMETA[key] || {});
+        }
+        const action = url.searchParams.get('action');
+        if (action === 'get_vod_streams') return reply(VOD);
+        if (action === 'get_series') return reply(SERIES);
+        if (action === 'get_series_info') return reply(SERIES_INFO[url.searchParams.get('series_id')] || {});
+        if (action === 'get_vod_info') return reply({ info: { name: 'Inception' }, movie_data: { stream_id: 11, container_extension: 'mkv' } });
+        return reply([]);
+    };
+}
+
+let server;
+let base;
+
+beforeAll(async () => {
+    await new Promise(resolve => { server = app.listen(0, '127.0.0.1', resolve); });
+    base = `http://127.0.0.1:${server.address().port}`;
+});
+
+beforeEach(() => {
+    for (const cache of [catCache, vodStreamsCache.map, seriesStreamsCache.map, seriesInfoCache, vodInfoCache.map, cinemetaCache.map]) {
+        cache.clear();
+    }
+    stub();
+});
+
+afterAll(async () => {
+    global.fetch = realFetch;
+    await new Promise(resolve => server.close(resolve));
+});
+
+// realFetch: the stub stands in for the server's outbound calls only.
+async function get(path, token = CFG) {
+    const res = await realFetch(`${base}/${token}${path}`);
+    const text = await res.text();
+    return { status: res.status, text, body: JSON.parse(text), cacheControl: res.headers.get('cache-control') };
+}
+
+test('the manifest adds a tt stream entry and leaves the existing fields as they were', async () => {
+    const { body } = await get('/manifest.json');
+    expect(body.resources).toEqual([
+        'catalog',
+        'meta',
+        'stream',
+        { name: 'stream', types: ['movie', 'series'], idPrefixes: ['tt'] }
+    ]);
+    // Unchanged, so meta is not claimed for tt ids and xtremio_* ids match as before.
+    expect(body.types).toEqual(['Live TV', 'XT-Movies', 'XT-Series', 'series']);
+    expect(body.idPrefixes).toEqual(['xtremio_live_', 'xtremio_movie_', 'xtremio_series_', 'xtremio_episode_']);
+});
+
+test('an invalid token gets no streams and makes no outbound call', async () => {
+    const { status, body } = await get('/stream/movie/tt1375666.json', 'not-a-token');
+    expect(status).toBe(200);
+    expect(body).toEqual({ streams: [] });
+    expect(calls).toHaveLength(0);
+});
+
+test('a malformed id or a mismatched type is a 400', async () => {
+    for (const path of [
+        '/stream/movie/tt12x.json',
+        '/stream/movie/tt1:1.json',
+        '/stream/series/tt0903747:a:2.json',
+        '/stream/series/tt1375666.json',
+        '/stream/movie/tt0903747:1:2.json',
+        '/stream/XT-Movies/tt1375666.json'
+    ]) {
+        const { status, body } = await get(path);
+        expect(status, path).toBe(400);
+        expect(body, path).toEqual({ streams: [] });
+    }
+    expect(calls).toHaveLength(0);
+});
+
+test('a movie gets one proxied link per copy on the panel, found by TMDB id', async () => {
+    const { status, body, text } = await get('/stream/movie/tt1375666.json');
+    expect(status).toBe(200);
+    expect(body.streams).toEqual([
+        {
+            url: `${base}/${CFG}/proxy/movie/11.mkv`,
+            name: 'xTremio',
+            title: 'EN - Inception (2010)',
+            behaviorHints: { notWebReady: true, bingeGroup: 'xtremio-movie-mkv' }
+        },
+        {
+            url: `${base}/${CFG}/proxy/movie/12.mp4`,
+            name: 'xTremio',
+            title: 'FR - Inception - 2010',
+            behaviorHints: { notWebReady: true, bingeGroup: 'xtremio-movie-mp4' }
+        }
+    ]);
+    // Never the provider's address or the account password.
+    expect(text).not.toContain('provider.test');
+    expect(text).not.toContain(PASSWORD);
+});
+
+test('a movie without a TMDB id on either side is matched by name and year', async () => {
+    const { body } = await get('/stream/movie/tt0000014.json');
+    expect(body.streams.map(s => s.url)).toEqual([`${base}/${CFG}/proxy/movie/14.avi`]);
+});
+
+test('a movie the panel does not have gets no streams, uncached', async () => {
+    const { status, body, cacheControl } = await get('/stream/movie/tt9999999.json');
+    expect(status).toBe(200);
+    expect(body).toEqual({ streams: [] });
+    expect(cacheControl).toBe('no-store');
+});
+
+test('Cinemeta failing is no streams, not an error', async () => {
+    stub({ cinemetaStatus: 500 });
+    const { status, body, cacheControl } = await get('/stream/movie/tt1375666.json');
+    expect(status).toBe(200);
+    expect(body).toEqual({ streams: [] });
+    expect(cacheControl).toBe('no-store');
+});
+
+test('an episode gets a link from every copy of the series that has it', async () => {
+    const { status, body, text } = await get('/stream/series/tt0903747:1:2.json');
+    expect(status).toBe(200);
+    expect(body.streams).toEqual([
+        {
+            url: `${base}/${CFG}/proxy/series/502.mkv`,
+            name: 'xTremio',
+            title: 'Breaking Bad_sub',
+            behaviorHints: { notWebReady: true, bingeGroup: 'xtremio-series-21-mkv' }
+        },
+        {
+            url: `${base}/${CFG}/proxy/series/601.mp4`,
+            name: 'xTremio',
+            title: 'Breaking Bad-eng',
+            behaviorHints: { notWebReady: true, bingeGroup: 'xtremio-series-22-mp4' }
+        }
+    ]);
+    expect(body.cacheMaxAge).toBe(3600);
+    expect(text).not.toContain(PASSWORD);
+});
+
+test('an episode the panel does not have gets no streams', async () => {
+    const { body, cacheControl } = await get('/stream/series/tt0903747:1:9.json');
+    expect(body).toEqual({ streams: [] });
+    expect(cacheControl).toBe('no-store');
+});
+
+test('xtremio_* ids are still answered by the existing stream route', async () => {
+    const { status, body } = await get('/stream/XT-Movies/xtremio_movie_11.json');
+    expect(status).toBe(200);
+    // The existing route's shape: '▶ Play', no `name`, container from get_vod_info.
+    expect(body.streams).toEqual([{
+        url: `${base}/${CFG}/proxy/movie/11.mkv`,
+        title: '▶ Play',
+        behaviorHints: { notWebReady: true, bingeGroup: 'xtremio-movie-mkv' }
+    }]);
+    expect(calls.some(u => u.hostname === 'cinemeta.test')).toBe(false);
+});
