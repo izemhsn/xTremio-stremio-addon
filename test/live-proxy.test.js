@@ -154,6 +154,18 @@ function providerHandler(req, res) {
         return res.end(part);
     }
 
+    // A short range from inside one long segment URL line of a playlist: no
+    // "#EXT" in it, but the URL (and its credentials) is there.
+    if (req.url === `/live/${creds}/26.ts`) {
+        const part = Buffer.from(`${providerBase}/hls/${creds}/segment-with-a-long-token-name-0001.ts?token=abc&expires=99`, 'utf8');
+        res.writeHead(206, {
+            'Content-Type': 'text/plain',
+            'Content-Range': `bytes 200-${200 + part.length - 1}/5000`,
+            'Content-Length': part.length
+        });
+        return res.end(part);
+    }
+
     // Text from the middle of a file that is not a playlist (a subtitle block
     // inside a video, say): it must still be relayed.
     if (req.url === `/live/${creds}/24.ts`) {
@@ -1099,6 +1111,14 @@ test('a playlist whose byte-order mark arrives split across chunks is still refu
 
 test('a 206 from the middle of a playlist on a .ts path is refused, not relayed', async () => {
     const res = await realFetch(`${base}/${CFG}/proxy/live/23.ts`, { headers: { Range: 'bytes=8-' } });
+    const body = await res.text();
+
+    expect(body, `password leaked in a relayed body:\n${body}`).not.toContain(PASSWORD);
+    expect(res.status).toBe(502);
+});
+
+test('a short 206 from inside a playlist URL line, with no #EXT in it, is refused too', async () => {
+    const res = await realFetch(`${base}/${CFG}/proxy/live/26.ts`, { headers: { Range: 'bytes=200-' } });
     const body = await res.text();
 
     expect(body, `password leaked in a relayed body:\n${body}`).not.toContain(PASSWORD);

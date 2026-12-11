@@ -115,15 +115,18 @@ function hlsPrefixVerdict(text) {
 // the body: does it look like the middle of a playlist? A byte that cannot
 // appear in a playlist's text (a control character) rules that out at once,
 // which video data does within its first few bytes, so seeking stays immediate.
-// Text that contains "#EXT" (the start of every playlist tag) is a playlist.
-// Text without it, such as a subtitle block inside a video, is not.
+// Text that contains "#EXT" (the start of every playlist tag) or "://" (a URL,
+// which a short range from inside one long segment line may be all of) is
+// treated as a playlist and refused. Text with neither, such as a subtitle
+// block inside a video, is relayed. A subtitle that itself names a URL would be
+// refused on a seek starting right there: rare, and the player retries.
 const HLS_MID_SNIFF_BYTES = 1024;
 const NOT_PLAYLIST_TEXT = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
 
 function hlsMiddleVerdict(bytes) {
     const text = bytes.toString('latin1');
     if (NOT_PLAYLIST_TEXT.test(text)) return 'other';
-    if (text.includes('#EXT')) return 'playlist';
+    if (text.includes('#EXT') || text.includes('://')) return 'playlist';
     return bytes.length >= HLS_MID_SNIFF_BYTES ? 'other' : 'more';
 }
 
