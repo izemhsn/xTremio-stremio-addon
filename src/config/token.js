@@ -14,6 +14,7 @@
 // then signed with HMAC-SHA256. Both keys come from CONFIG_SECRET.
 const crypto = require('node:crypto');
 const { panelHostAllowed, noteRefusedPanel } = require('./panel-allowlist.js');
+const { parseHttpUrl } = require('../helpers.js');
 
 const CONFIG_TOKEN_VERSION = 'v3';
 const RAW_CONFIG_SECRET = process.env.CONFIG_SECRET || process.env.XTREMIO_CONFIG_SECRET;
@@ -203,6 +204,17 @@ function sealConfig(cfg, keys) {
     return `${body}.${signTokenBody(body, keys.mac)}`;
 }
 
+// Said once per process, and never with the URL, which holds a password.
+let credentialedServerUrlNoted = false;
+function noteCredentialedServerUrl() {
+    if (credentialedServerUrlNoted) return;
+    credentialedServerUrlNoted = true;
+    console.warn(
+        '[config] refusing an install URL whose server URL contains a username and password; ' +
+        'that account needs to be configured again'
+    );
+}
+
 function decodeConfig(encoded) {
     if (!encoded) return null;
     if (typeof encoded !== 'string' || encoded.length > 4096) return null;
@@ -261,6 +273,15 @@ function decodeConfig(encoded) {
         // route that honoured it would relay for a panel the operator never allowed.
         if (cfg && !panelHostAllowed(cfg.serverUrl)) {
             noteRefusedPanel(cfg.serverUrl);
+            return null;
+        }
+        // A server URL with a username and password in it. /configure refuses
+        // one now, but a token minted before that still holds it, and every
+        // request built a provider URL fetch rejects with an error that repeats
+        // the URL, account password included, into the log. Such a token cannot
+        // work anyway, so no route gets it.
+        if (cfg && parseHttpUrl(cfg.serverUrl)?.hasCredentials) {
+            noteCredentialedServerUrl();
             return null;
         }
         return cfg;

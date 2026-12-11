@@ -15,6 +15,7 @@ process.env.LOG_REQUESTS = 'true';
 const {
     app,
     encodeConfig,
+    decodeConfig,
     noteDegradedCatalog,
     degradedCatalogLogged,
     DEGRADED_CATALOG_LOG_INTERVAL_MS
@@ -80,6 +81,25 @@ test('a server URL with a username and password in it is refused, and neither pa
         expect(line, `logged: ${line}`).not.toContain('typed-in-url-pw');
     }
     expect(html).toMatch(/Remove the username and password from the server URL/);
+});
+
+test('an install link whose server URL holds a username and password is refused, and nothing is logged with them', async () => {
+    // /configure refuses such a URL now, but a link minted before that still
+    // decodes. Every request built a provider URL fetch rejects, and fetch's
+    // error repeats the URL, /user/password/ path included, into the log.
+    const old = encodeConfig({ serverUrl: 'http://alice:url-pw@127.0.0.1:9', username: 'bob', password: 'the-real-password' });
+    expect(decodeConfig(old), 'not an account any route may use').toBeNull();
+
+    let status = 0;
+    const lines = await captureConsole(async () => {
+        global.fetch = realFetch;
+        status = (await realFetch(`${base}/${old}/proxy/movie/1.mp4`)).status;
+    });
+    expect(status).toBe(401);
+    for (const line of lines) {
+        expect(line, `logged: ${line}`).not.toContain('the-real-password');
+        expect(line, `logged: ${line}`).not.toContain('url-pw');
+    }
 });
 
 // --- L1 --------------------------------------------------------------------
