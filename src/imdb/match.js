@@ -130,9 +130,10 @@ function titleIndex(list) {
     return index;
 }
 
-// The items of `list` that are the wanted title, best first: TMDB matches if any,
-// otherwise name-and-year matches. Sorted by id so pages of streams are stable,
-// de-duplicated, and capped at `limit`.
+// The items of `list` that are the wanted title: TMDB matches if there are any,
+// otherwise name-and-year matches (the two are never mixed). The result is not
+// ranked: it is de-duplicated, sorted by id so the stream list is stable from one
+// request to the next, and capped at `limit`.
 function findMatches(list, { name, year, tmdbId }, { idField, limit }) {
     if (!Array.isArray(list)) return [];
     let found = tmdbId ? (tmdbIndex(list).get(String(tmdbId)) || []) : [];
