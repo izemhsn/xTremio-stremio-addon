@@ -215,6 +215,44 @@ test('a pin about to expire is renewed by the check, so the connection right aft
     expect(lookups, 'the nearly expired pin was renewed').toBe(2);
 });
 
+test('concurrent checks of the same host share one lookup', async () => {
+    // A categories refresh sends three panel requests at once, and a busy CDN
+    // host gets a burst of requests whenever its pin is renewed. Each used to
+    // make its own lookup.
+    dnsPins.clear();
+    let lookups = 0;
+    let release;
+    const gate = new Promise(r => { release = r; });
+    const resolve = async () => {
+        lookups++;
+        await gate;
+        return [{ address: '93.184.216.34', family: 4 }];
+    };
+
+    const checks = [1, 2, 3].map(n => assertSafeOutboundUrl(`http://cdn.shared.test/${n}.ts`, { resolve }));
+    release();
+    const urls = await Promise.all(checks);
+
+    expect(lookups, 'one lookup for three concurrent checks').toBe(1);
+    expect(urls.map(u => u.pathname)).toStrictEqual(['/1.ts', '/2.ts', '/3.ts']);
+    expect(dnsPins.get('cdn.shared.test').addresses[0].address).toBe('93.184.216.34');
+});
+
+test('a shared lookup that fails fails every waiting check, and the next one tries again', async () => {
+    dnsPins.clear();
+    let lookups = 0;
+    const failing = async () => { lookups++; throw Object.assign(new Error('SERVFAIL'), { code: 'ESERVFAIL' }); };
+
+    const results = await Promise.allSettled([1, 2].map(n => assertSafeOutboundUrl(`http://cdn.flaky.test/${n}`, { resolve: failing })));
+    expect(results.map(r => r.status)).toStrictEqual(['rejected', 'rejected']);
+    expect(lookups, 'one lookup for both').toBe(1);
+
+    // A failure is not remembered: the next check looks the host up again.
+    const ok = async () => { lookups++; return [{ address: '93.184.216.34', family: 4 }]; };
+    await assertSafeOutboundUrl('http://cdn.flaky.test/3', { resolve: ok });
+    expect(lookups).toBe(2);
+});
+
 test('an address the resolver returns is still vetted', async () => {
     await expect(
         assertSafeOutboundUrl('http://sneaky.test/', { resolve: async () => [{ address: '10.0.0.5', family: 4 }] })

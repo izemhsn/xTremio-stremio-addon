@@ -233,6 +233,27 @@ async function resolveHostAddresses(hostname, {
     }
 }
 
+// Lookups in progress, by hostname, so concurrent checks of one host share a
+// lookup: a categories refresh sends three panel requests at once, and a busy
+// CDN host gets a burst of requests whenever its pin is renewed. Only the
+// lookup is shared; each caller still vets the addresses itself, and only
+// assertSafeOutboundUrl pins them. Nothing is remembered once it settles, so
+// a failed lookup is simply tried again by the next request. Keyed on the
+// resolver as well, so a test's fake resolver never answers for another's.
+const lookupsInFlight = new Map();
+
+function sharedLookup(hostname, resolve) {
+    const inFlight = lookupsInFlight.get(hostname);
+    if (inFlight && inFlight.resolve === resolve) return inFlight.promise;
+    const promise = Promise.resolve()
+        .then(() => resolve(hostname))
+        .finally(() => {
+            if (lookupsInFlight.get(hostname)?.promise === promise) lookupsInFlight.delete(hostname);
+        });
+    lookupsInFlight.set(hostname, { resolve, promise });
+    return promise;
+}
+
 async function assertSafeOutboundUrl(inputUrl, { resolve = resolveHostAddresses } = {}) {
     const url = new URL(inputUrl);
     if (!['http:', 'https:'].includes(url.protocol)) {
@@ -254,7 +275,7 @@ async function assertSafeOutboundUrl(inputUrl, { resolve = resolveHostAddresses 
     // (see DNS_PIN_REUSE_MARGIN_MS).
     const pinned = directIp ? null : dnsPins.get(hostname);
     if (pinned && pinned.expiresAt - Date.now() > DNS_PIN_REUSE_MARGIN_MS) return url;
-    const addresses = directIp || await resolve(hostname);
+    const addresses = directIp || await sharedLookup(hostname, resolve);
     if (!addresses.length) throw new Error(`Could not resolve outbound host: ${hostname}`);
 
     for (const { address } of addresses) {
