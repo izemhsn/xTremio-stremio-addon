@@ -18,7 +18,9 @@ const {
     categoryStreamsCache,
     vodStreamsCache,
     seriesStreamsCache,
-    liveStreamsCache
+    liveStreamsCache,
+    selectCatalogSource,
+    CATALOG_KINDS
 } = require('./support/internals.js');
 
 const realFetch = global.fetch;
@@ -149,6 +151,25 @@ test('an item in both categories of a shared name appears once', async () => {
     // Echo is in category 20's list and in 21's; the merge must not show it twice.
     const ids = await shelf('XT-Movies', 'xtremio_movies_new', 'genre=Action');
     expect(ids.filter(id => id === 'xtremio_movie_105').length).toBe(1);
+});
+
+test('a genre merged from several categories is merged once, not per page', async () => {
+    // The merge made a new array per request, and the sorted-view memo is keyed
+    // by array identity, so every page and variant re-merged and re-sorted it.
+    clearCaches();
+    stubProvider();
+    const cfg = { serverUrl: 'http://provider.test:8080', username: 'alice', password: 'secret' };
+
+    const first = await selectCatalogSource(cfg, CATALOG_KINDS.movies, 'Action');
+    const second = await selectCatalogSource(cfg, CATALOG_KINDS.movies, 'Action');
+    expect(first.items.map(m => m.name).sort()).toStrictEqual(['Alpha', 'Bravo', 'Echo']);
+    expect(second.source, 'the same merged array, so the sorted view is reused').toBe(first.source);
+
+    // A refetched category list is a new array, so the merge is rebuilt from it.
+    categoryStreamsCache.map.clear();
+    const third = await selectCatalogSource(cfg, CATALOG_KINDS.movies, 'Action');
+    expect(third.source).not.toBe(first.source);
+    expect(third.items.map(m => m.name).sort()).toStrictEqual(['Alpha', 'Bravo', 'Echo']);
 });
 
 // --- C4: an item filed under several categories -------------------------------

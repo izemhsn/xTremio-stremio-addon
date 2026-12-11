@@ -176,12 +176,45 @@ async function selectCatalogSource(cfg, kind, genre, now = Date.now()) {
         }
     }
 
-    // One cached per-category list is its own identity token. Several are merged into
-    // a fresh array, whose sorted view is computed per request and collected with it.
+    // One cached per-category list is its own identity token. Several are merged
+    // once and the merge reused (mergedCategoryList), so the sorted-view memo, keyed
+    // by array identity, also works across pages and variants.
     const lists = await Promise.all(ids.map(id => getCategoryStreams(cfg, kind.categoryAction, id)));
     if (lists.length === 1) return { items: lists[0], source: lists[0], selection };
-    const merged = uniqueById(lists.flat(), kind.idField);
+    const merged = mergedCategoryList(lists, selection, kind.idField);
     return { items: merged, source: merged, selection };
+}
+
+// Merged per-category lists, so paging a genre that spans several categories
+// does not re-merge and re-sort it per request. Keyed by the first list in a
+// WeakMap, so the merge goes with it. Each entry records which lists it was built
+// from by number, not by reference, so it never keeps an evicted list alive; a
+// refetch of any of them is a new array with a new number, and rebuilds it.
+const mergedCategoryLists = new WeakMap();
+const listNumbers = new WeakMap();
+let nextListNumber = 0;
+
+function listNumber(list) {
+    let n = listNumbers.get(list);
+    if (n === undefined) {
+        n = ++nextListNumber;
+        listNumbers.set(list, n);
+    }
+    return n;
+}
+
+function mergedCategoryList(lists, selection, idField) {
+    const builtFrom = lists.map(listNumber).join(',');
+    let bySelection = mergedCategoryLists.get(lists[0]);
+    if (!bySelection) {
+        bySelection = new Map();
+        mergedCategoryLists.set(lists[0], bySelection);
+    }
+    const hit = bySelection.get(selection);
+    if (hit && hit.builtFrom === builtFrom) return hit.merged;
+    const merged = uniqueById(lists.flat(), idField);
+    bySelection.set(selection, { builtFrom, merged });
+    return merged;
 }
 
 module.exports = {
