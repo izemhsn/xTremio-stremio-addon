@@ -4,7 +4,7 @@
 // the panel check is enforced inside the token decode so that no route can reach a
 // token without it, which makes this a dependency of the crypto rather
 // than the other way round.
-const { normalizeUrl } = require('../helpers.js');
+const { parseHttpUrl } = require('../helpers.js');
 
 // The hostname a host-list entry or a server URL names, or null. Forgiving about
 // spelling, because an operator pastes what they have: a bare hostname, `host:port`
@@ -59,19 +59,14 @@ function panelHostAllowed(serverUrl) {
     return host !== null && ALLOWED_PANEL_HOSTS.has(host);
 }
 
-// The host a server URL will actually be contacted at: read from the URL as
-// normalizeUrl builds it, which is what every panel request uses. hostnameOf
-// alone reads "evil.test://panel.allowed.test" as a URL with the scheme
-// "evil.test", so it named panel.allowed.test, while normalizeUrl turns that
-// into http://evil.test://panel.allowed.test and the request goes to evil.test.
+// The host a server URL will actually be contacted at, through parseHttpUrl,
+// which every panel request's URL comes from. hostnameOf alone read
+// "evil.test://panel.allowed.test" as a URL with the scheme "evil.test", so it
+// named panel.allowed.test while the request went to evil.test. hostnameOf
+// still applies its strict hostname alphabet to the result.
 function panelHostOf(serverUrl) {
-    let url;
-    try {
-        url = normalizeUrl(serverUrl);
-    } catch {
-        return null; // blank: names no host
-    }
-    return hostnameOf(url);
+    const parsed = parseHttpUrl(serverUrl);
+    return parsed ? hostnameOf(parsed.url) : null;
 }
 
 // A refused token is logged once per host rather than once per request. An install

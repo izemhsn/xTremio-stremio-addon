@@ -13,7 +13,7 @@
 // or it sits outside CACHE_MAX_MB.
 const { BoundedMap, CacheBudget, isKept } = require('./bounded-map.js');
 const { estimateBytes } = require('../net/read-capped.js');
-const { normalizeUrl } = require('../helpers.js');
+const { parseHttpUrl } = require('../helpers.js');
 
 // Every map the periodic sweep should visit.
 //
@@ -86,12 +86,8 @@ const CACHE_REFRESH_AHEAD = 0.8;
 // budget and a second copy of its lists per variant. JSON rather than
 // a separator, which a username or password could contain.
 function accountCacheKey(cfg) {
-    let server = cfg.serverUrl;
-    try {
-        server = new URL(normalizeUrl(cfg.serverUrl)).origin;
-    } catch {
-        // Unparseable: no request can reach it either, so the raw string is as good a key.
-    }
+    // Unparseable: no request can reach it either, so the raw string is as good a key.
+    const server = parseHttpUrl(cfg.serverUrl)?.origin ?? cfg.serverUrl;
     return JSON.stringify([server, cfg.username, cfg.password]);
 }
 

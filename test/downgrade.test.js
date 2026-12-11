@@ -195,6 +195,19 @@ test('a guessed https that answers 404 with an HTML page still falls through to 
     expect(result.valid, result.error).toBe(true);
 });
 
+test('a server URL with a scheme other than http(s) is refused before any request', async () => {
+    // normalizeUrl put http:// in front of anything without an http(s) scheme,
+    // so "ftp://panel.test" became http://ftp://panel.test and the login check
+    // went to a host called "ftp".
+    for (const serverUrl of ['ftp://panel.test', 'javascript://panel.test', 'file://panel.test']) {
+        const attempted = stubProvider({ works: ['http', 'https'] });
+        const result = await validateXtremioCredentials(serverUrl, 'u', 'p');
+        expect(attempted, `${serverUrl}: nothing contacted`).toStrictEqual([]);
+        expect(result.valid).toBe(false);
+        expect(result.error).toMatch(/server URL is not valid/);
+    }
+});
+
 test('a typed https:// that answers non-panel JSON is not retried over http', async () => {
     const attempted = stubWebsiteOnHttps();
 

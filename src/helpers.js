@@ -31,6 +31,39 @@ function normalizeUrl(url) {
     return 'http://' + url;
 }
 
+// The one way to read a panel or public address as a person typed it (or a
+// token stores it). Every check of "which host is this" goes through here, so
+// none can disagree with the URL a request is then built from: that kind of
+// disagreement is how a disguised "evil.test://panel.allowed.test" once got past
+// the allowlist. Null for anything no request could use: blank, only slashes,
+// a scheme other than http(s) (normalizeUrl would have made "ftp://x" into
+// "http://ftp://x"), or no hostname. A username or password in the address is
+// reported, not refused: callers say what to do about it.
+//
+// `url` is the address normalized exactly as normalizeUrl does it; `schemeTyped`
+// says whether http:// or https:// was written, which normalizeUrl cannot tell.
+function parseHttpUrl(raw) {
+    const typed = String(raw ?? '').trim();
+    // The scheme is read before trailing slashes go: stripped first, "http://"
+    // would become "http:", and then a host called "http".
+    const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(typed);
+    if (scheme && !/^https?$/i.test(scheme[1])) return null;
+    const value = typed.replace(/\/+$/, '');
+    // Blank, only slashes, or nothing after the scheme.
+    if (!value || (scheme && !value.slice(scheme[0].length))) return null;
+    const url = normalizeUrl(value);
+    if (!URL.canParse(url)) return null;
+    const parsed = new URL(url);
+    if (!parsed.hostname) return null;
+    return {
+        url,
+        origin: parsed.origin,
+        hostname: parsed.hostname,
+        schemeTyped: Boolean(scheme),
+        hasCredentials: Boolean(parsed.username || parsed.password)
+    };
+}
+
 function buildUrl(base, pathname, params = {}) {
     const url = new URL(pathname, base);
     for (const [key, value] of Object.entries(params)) {
@@ -196,6 +229,7 @@ module.exports = {
     causeSuffix,
     asString,
     normalizeUrl,
+    parseHttpUrl,
     buildUrl,
     buildXtremioApiUrl,
     isNumericId,

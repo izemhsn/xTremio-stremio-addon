@@ -9,7 +9,7 @@
 const express = require('express');
 
 const { decodeConfig } = require('../config/token.js');
-const { isNumericId, normalizeUrl } = require('../helpers.js');
+const { isNumericId, parseHttpUrl } = require('../helpers.js');
 const { decodeHlsTarget, looksLikePlaylist, hlsTargetExt } = require('../proxy/playlist.js');
 const {
     relayUpstream,
@@ -41,21 +41,18 @@ router.all('/:config/proxy/:kind/:file', async (req, res) => {
     if (!isNumericId(streamId)) return res.status(400).end('bad stream id');
 
     // The provider's URL for this file. A token minted before server URLs were
-    // validated can hold one that does not parse. The resulting TypeError would
-    // carry this URL — username and password included — so it is answered here
-    // rather than thrown to the error handler, which logs it.
-    let serverUrl;
-    let upstreamUrl;
-    try {
-        serverUrl = normalizeUrl(cfg.serverUrl);
-        upstreamUrl = new URL(
-            `/${kind}/${encodeURIComponent(cfg.username)}/${encodeURIComponent(cfg.password)}/${streamId}.${ext}`,
-            serverUrl
-        ).toString();
-    } catch {
+    // validated can hold one that does not parse. Building a URL from it would
+    // throw a TypeError carrying this URL, username and password included, so it
+    // is answered here rather than thrown to the error handler, which logs it.
+    const panel = parseHttpUrl(cfg.serverUrl);
+    if (!panel) {
         console.warn('[proxy] the configured server URL does not parse; the account needs reconfiguring');
         return res.status(502).end('bad upstream');
     }
+    const upstreamUrl = new URL(
+        `/${kind}/${encodeURIComponent(cfg.username)}/${encodeURIComponent(cfg.password)}/${streamId}.${ext}`,
+        panel.url
+    ).toString();
 
     // Taken only once the request is known to be valid, so a malformed one is
     // answered as such rather than refused because the account is at its cap.
@@ -74,7 +71,7 @@ router.all('/:config/proxy/:kind/:file', async (req, res) => {
             return makeHlsProxyMapper(
                 base,
                 req.params.config,
-                hlsTargetOrigins(serverUrl, upstreamUrl, finalUrl)
+                hlsTargetOrigins(panel.url, upstreamUrl, finalUrl)
             );
         }
     });

@@ -16,7 +16,7 @@
 // applying backpressure alone.
 const { Readable } = require('node:stream');
 
-const { normalizeUrl } = require('../helpers.js');
+const { parseHttpUrl } = require('../helpers.js');
 const { BoundedMap } = require('../cache/bounded-map.js');
 const { registerSweepable, accountCacheKey } = require('../cache/layers.js');
 const { parseHostList } = require('../config/panel-allowlist.js');
@@ -559,11 +559,7 @@ const HLS_TARGET_ALLOWED_HOSTS = parseHostList(process.env.HLS_TARGET_ALLOWED_HO
 // requested from and finally fetched from, since providers 302 playlists to a CDN.
 // A panel URL that will not parse contributes nothing.
 function panelOrigin(cfg) {
-    try {
-        return normalizeUrl(cfg.serverUrl);
-    } catch {
-        return null;
-    }
+    return parseHttpUrl(cfg.serverUrl)?.url ?? null;
 }
 
 function hlsTargetOrigins(...candidates) {

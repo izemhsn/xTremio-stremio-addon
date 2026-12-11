@@ -13,7 +13,7 @@
 // A `server_info` origin is adopted only after credentialsWorkAt confirms the
 // credentials there. A panel reporting its internal address used to
 // get "Connected!" and an install link whose every catalog was empty.
-const { normalizeUrl, buildXtremioApiUrl } = require('../helpers.js');
+const { parseHttpUrl, buildXtremioApiUrl } = require('../helpers.js');
 const { safeFetch, discardBody } = require('../net/safe-fetch.js');
 const { readJsonCapped } = require('../net/read-capped.js');
 const { panelHostAllowed, hostnameOf } = require('./panel-allowlist.js');
@@ -72,30 +72,29 @@ async function credentialsWorkAt(origin, username, password) {
 }
 
 async function validateXtremioCredentials(serverUrl, username, password) {
-    const base = normalizeUrl(serverUrl);
-    // Checked once, here, because everything below assumes the URL parses —
-    // including the log line in the catch block, which would otherwise throw a
-    // second time. A URL like `http://bad host:8080` gets a clear message instead.
-    // If `base` parses, `httpsBase` does too: swapping the scheme cannot make a
-    // URL unparseable.
-    if (!URL.canParse(base)) {
+    // Read once, here, through the same parser every panel request's URL comes
+    // from (parseHttpUrl), because everything below assumes the URL parses,
+    // including the log line in the catch block. A URL like `http://bad host:8080`,
+    // or one with another scheme (`ftp://...`, which used to become a request to
+    // a host called "ftp"), gets a clear message instead. If `base` parses,
+    // `httpsBase` does too: swapping the scheme cannot make a URL unparseable.
+    const parsed = parseHttpUrl(serverUrl);
+    if (!parsed) {
         return { valid: false, error: 'That server URL is not valid — check it for typos, spaces or a missing port.' };
     }
     // Refused before any request is built: fetch rejects a URL with credentials
     // in it, and its error message repeats the whole request URL, query
     // (?username=...&password=...) included, which the warning below then logged.
-    const parsedBase = new URL(base);
-    if (parsedBase.username || parsedBase.password) {
+    if (parsed.hasCredentials) {
         return {
             valid: false,
             error: 'Remove the username and password from the server URL, and enter them in their own fields.'
         };
     }
-    // normalizeUrl assumes http for a URL with no scheme, so the normalized value
-    // cannot tell a typed `http://` from no scheme at all — and the two deserve
-    // different orders.
-    const typed = String(serverUrl || '').trim().toLowerCase();
-    const typedScheme = typed.startsWith('http://') || typed.startsWith('https://');
+    const base = parsed.url;
+    // A URL with no scheme is read as http, so `base` alone cannot tell a typed
+    // `http://` from no scheme at all, and the two deserve different orders.
+    const typedScheme = parsed.schemeTyped;
     // Someone who typed https:// is never moved onto http. Someone who
     // typed http:// asked for it, so that is tried first and https is the upgrade.
     // With no scheme at all, https goes first: the old order put the password on

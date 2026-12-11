@@ -7,7 +7,7 @@
 // With TRUST_PROXY off every forwarded header is ignored and the socket decides.
 const net = require('node:net');
 
-const { normalizeUrl } = require('../helpers.js');
+const { parseHttpUrl } = require('../helpers.js');
 const { IS_PRODUCTION } = require('../config/token.js');
 const { ipv6ToBytes, ipv6MatchesPrefix, IPV6_V4_MAPPED } = require('../net/private-ip.js');
 
@@ -24,27 +24,18 @@ const HOST = process.env.HOST || '0.0.0.0';
 // go into every install link as is.
 function parsePublicUrl(raw, log = console) {
     if (raw === undefined || raw === '') return null; // not set
-    const normalized = usablePublicUrl(String(raw).trim());
-    if (!normalized) {
+    // parseHttpUrl refuses what no link could use ("/", "ftp://x", ...). A
+    // username or password would go into every install link, so it counts as
+    // invalid here too.
+    const parsed = parseHttpUrl(raw);
+    if (!parsed || parsed.hasCredentials) {
         log.warn(
             `[config] PUBLIC_URL ${JSON.stringify(raw)} is not a valid http(s) URL; ignoring it ` +
             'and building install links from the request Host.'
         );
+        return null;
     }
-    return normalized;
-}
-
-// The normalized URL, or null. Checked before normalizeUrl, which strips
-// trailing slashes and then throws on what is left (so "/" crashed the server),
-// and which puts http:// in front of anything without an http(s) scheme (so
-// "ftp://addon.example" became "http://ftp://addon.example").
-function usablePublicUrl(value) {
-    if (!value.replace(/\/+$/, '')) return null;
-    const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(value);
-    if (scheme && !/^https?$/i.test(scheme[1])) return null;
-    const normalized = normalizeUrl(value);
-    if (!URL.canParse(normalized) || !new URL(normalized).hostname) return null;
-    return normalized;
+    return parsed.url;
 }
 const PUBLIC_URL = parsePublicUrl(process.env.PUBLIC_URL);
 
