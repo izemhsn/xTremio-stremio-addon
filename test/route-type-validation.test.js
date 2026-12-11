@@ -205,6 +205,34 @@ test('a series whose episodes are all unusable still returns its meta', async ()
     expect(meta.videos).toStrictEqual([]);
 });
 
+test('a series page with no episodes is not cached by the client', async () => {
+    // An episodes-less get_series_info answer is likelier a bad call: the data
+    // layer keeps it only for SERIES_INFO_NEGATIVE_TTL. The page used to go out
+    // with max-age=3600 anyway, so Stremio showed a show with nothing to play
+    // for an hour after the provider had recovered.
+    stubUpstream({ info: { name: 'Nothing To Play' } });
+    const res = await get('/meta/series/xtremio_series_110.json');
+    const body = await res.json();
+
+    expect(body.meta.name, 'the name is still shown').toBe('Nothing To Play');
+    expect(body.meta.videos).toStrictEqual([]);
+    expect(body.cacheMaxAge, 'no cache hint for Stremio').toBeUndefined();
+    expect(res.headers.get('cache-control')).toBe('no-store');
+});
+
+test('a series page with episodes keeps its cache hints', async () => {
+    stubUpstream({
+        info: { name: 'Show' },
+        episodes: { 1: [{ id: '10', episode_num: 1 }] }
+    });
+    const res = await get('/meta/series/xtremio_series_111.json');
+    const body = await res.json();
+
+    expect(body.meta.videos).toHaveLength(1);
+    expect(body.cacheMaxAge).toBe(3600);
+    expect(res.headers.get('cache-control')).toBe('private, max-age=3600');
+});
+
 test('season 0 is kept — it is numeric and providers use it for specials', async () => {
     stubUpstream({
         info: { name: 'Show' },

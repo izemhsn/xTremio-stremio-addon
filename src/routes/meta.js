@@ -195,7 +195,13 @@ async function sendSeriesMeta(res, cfg, id) {
         console.warn(`[meta] no usable data for series ${seriesId}`);
         return res.json({ meta: null });
     }
-    return res.json({ meta: buildSeriesMeta(seriesId, series, videos), ...withCacheHints(res, 3600) });
+    // A page with nothing to play goes out without cache hints, so the route's
+    // no-store stands: an episodes-less answer is likelier a bad get_series_info
+    // call (data.js keeps it only for SERIES_INFO_NEGATIVE_TTL), and Stremio
+    // must ask again to pick up the episodes once the panel sends them.
+    const meta = buildSeriesMeta(seriesId, series, videos);
+    if (!videos.length) return res.json({ meta });
+    return res.json({ meta, ...withCacheHints(res, 3600) });
 }
 
 function buildSeriesMeta(seriesId, series, videos) {
