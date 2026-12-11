@@ -54,7 +54,7 @@ function hlsTargetAad(configToken, expiresAt) {
 }
 
 // The plaintext is one kind byte and then the URL. The kind is what the
-// playlist said the target was — see HLS_PLAYLIST_URI_TAGS — and the proxy route
+// playlist said the target was — see PLAYLIST_URI_TAGS — and the proxy route
 // needs it before the body arrives: a nested playlist must be buffered and
 // rewritten in turn, while a segment must keep its Range support and stream.
 // It rides inside the ciphertext rather than beside it as another query field,
@@ -173,47 +173,106 @@ function hlsTargetExt(target) {
 // rewrite has to buffer the whole body, unlike the streaming path.
 const MAX_PLAYLIST_BYTES = 4 * 1024 * 1024;
 
-// URI="..." appears on EXT-X-KEY, EXT-X-MAP, EXT-X-MEDIA, EXT-X-PART and
-// friends; those are sub-resources exactly like segment lines and leak the
-// same credentials if left alone.
+// --- Reading a tag line ------------------------------------------------------
 //
-// URI must be a whole attribute name: it starts right after the tag's ':' or
-// after a ','. Without that boundary the pattern also matched the end of other
-// attributes such as X-ASSET-URI on an EXT-X-DATERANGE ad marker, tried to
-// proxy the ad server, and refused the whole playlist.
-// Spaces after the boundary are allowed: invalid HLS, but sloppy panels write
-// them, and a URI attribute missed here reaches the player with its credentials.
-// Group 1 is the boundary (kept as is), group 2 the URI.
-const HLS_URI_ATTR = /([:,]\s*)URI="([^"]*)"/gi;
+// A tag line is "#NAME" or "#NAME:attribute-list", and the list is NAME=VALUE
+// pairs separated by commas, where a quoted value may itself hold commas. Read
+// once into that shape, every decision below is a lookup by name, rather than a
+// set of patterns each guessing where an attribute starts. (They guessed wrong:
+// URI="..." also matched the end of X-ASSET-URI, an unquoted URI= was missed and
+// reached the player with its credentials, and an indented tag went
+// unrecognised.)
 
-// Client attributes that also hold a link, such as X-ASSET-URI and
-// X-ASSET-LIST on an EXT-X-DATERANGE ad marker. Optional links: one on the
+// The tag's name, upper-cased ("EXT-X-STREAM-INF"), and its attributes.
+// Indentation is allowed, as real panels send it.
+function readTag(line) {
+    const name = /^#([A-Z0-9-]+)/i.exec(line.trimStart())?.[1].toUpperCase() || '';
+    const colon = line.indexOf(':');
+    return { name, attributes: colon < 0 ? [] : readAttributes(line, colon + 1) };
+}
+
+// Each attribute as { name, start, end, quoted }, where start and end bound its
+// value in `line` without the quotes, so a rewrite replaces only the value and
+// every other byte stays as the provider wrote it. Lenient where real panels
+// are sloppy: spaces before a name (", URI="), an unquoted value, a quote that
+// is never closed (the value runs to the end of the line). Anything that is
+// not NAME=VALUE, such as EXTINF's duration, is skipped.
+function readAttributes(line, from) {
+    const attributes = [];
+    let i = from;
+    while (i < line.length) {
+        while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i++;
+        let nameEnd = i;
+        while (nameEnd < line.length && line[nameEnd] !== '=' && line[nameEnd] !== ',') nameEnd++;
+        if (line[nameEnd] !== '=') {
+            i = nameEnd + 1;
+            continue;
+        }
+        const name = line.slice(i, nameEnd).trim();
+        const quoted = line[nameEnd + 1] === '"';
+        const start = nameEnd + (quoted ? 2 : 1);
+        let end;
+        if (quoted) {
+            end = line.indexOf('"', start);
+            if (end < 0) end = line.length;
+        } else {
+            end = start;
+            while (end < line.length && line[end] !== ',') end++;
+        }
+        attributes.push({ name, start, end, quoted });
+        // On to the comma after the value; anything before it belongs to no attribute.
+        i = quoted ? end + 1 : end;
+        while (i < line.length && line[i] !== ',') i++;
+        i++;
+    }
+    return attributes;
+}
+
+// Whether an attribute holds a link the player would fetch, by its name. URI is
+// the spec's own, on EXT-X-KEY, EXT-X-MAP, EXT-X-MEDIA, EXT-X-PART and friends:
+// sub-resources exactly like segment lines, which leak the same credentials if
+// left alone. X-ASSET-URI, X-ASSET-LIST and other X-...-URI are client
+// attributes, such as an EXT-X-DATERANGE ad marker's, and optional: one on the
 // provider's own origin is proxied like any other, because it can carry the
 // account's credentials; one elsewhere (an ad server) is left as it is, and
 // does not refuse the playlist the way a real URI the proxy will not sign does.
-// Group 1 is the boundary, group 2 the attribute name, group 3 the link.
-const HLS_OPTIONAL_URI_ATTR = /([:,]\s*)(X-[A-Z0-9-]*-URI|X-ASSET-LIST)="([^"]*)"/gi;
-// An interstitial asset (X-ASSET-URI) is an HLS playlist; the others are not
-// known to be, so they are relayed as bytes, where the sniff refuses a playlist.
-const HLS_OPTIONAL_PLAYLIST_ATTRS = /^X-ASSET-URI$/i;
+function linkKindOf(attributeName) {
+    const name = attributeName.toUpperCase();
+    if (name === 'URI') return 'required';
+    if (name === 'X-ASSET-LIST' || /^X-[A-Z0-9-]*-URI$/.test(name)) return 'optional';
+    return null;
+}
 
-// Which lines name a *playlist* rather than a segment or a key. The distinction
+// Which links name a *playlist* rather than a segment or a key. The distinction
 // is carried into the signed link, because the route that later fetches the
 // target cannot recover it: a variant playlist need not end in .m3u8 and is
 // routinely served as text/plain, and one relayed as if it were a segment goes
 // to the player unrewritten, credentials and all.
-// HLS states it unambiguously here instead. EXT-X-MEDIA and EXT-X-RENDITION-
-// REPORT name Media Playlists, EXT-X-I-FRAME-STREAM-INF an I-frame playlist,
-// and the URI *line* following an EXT-X-STREAM-INF is a Variant Stream's
-// playlist. Every other URI — EXT-X-KEY, EXT-X-MAP, EXT-X-PART, a plain segment
-// line — is a segment or a key, and must keep its Range support.
-const HLS_PLAYLIST_URI_TAGS = /^#EXT-X-(MEDIA|I-FRAME-STREAM-INF|RENDITION-REPORT)[:\s]/i;
-const HLS_STREAM_INF_TAG = /^#EXT-X-STREAM-INF[:\s]/i;
+// HLS states it unambiguously instead. The URI of EXT-X-MEDIA and
+// EXT-X-RENDITION-REPORT names a Media Playlist, EXT-X-I-FRAME-STREAM-INF's an
+// I-frame playlist, the URI *line* after an EXT-X-STREAM-INF a Variant Stream's
+// playlist, and an X-ASSET-URI an interstitial's. Every other link (EXT-X-KEY,
+// EXT-X-MAP, EXT-X-PART, a plain segment line) is a segment or a key, and must
+// keep its Range support; an unknown client link is relayed as bytes, where the
+// sniff refuses a playlist.
+const PLAYLIST_URI_TAGS = new Set(['EXT-X-MEDIA', 'EXT-X-I-FRAME-STREAM-INF', 'EXT-X-RENDITION-REPORT']);
+
+function linkIsPlaylist(tag, attribute, kind) {
+    if (kind === 'required') return PLAYLIST_URI_TAGS.has(tag.name);
+    return attribute.name.toUpperCase() === 'X-ASSET-URI';
+}
 
 // A complete playlist: the player fetches it once and never reloads it, so the
 // links in it must last the whole film. ENDLIST says no more segments will be
 // added; PLAYLIST-TYPE:VOD says the playlist will never change.
-const HLS_COMPLETE_PLAYLIST = /^\s*#EXT-X-(ENDLIST|PLAYLIST-TYPE:VOD)\b/im;
+function isCompleteTag(tag, line) {
+    if (tag.name === 'EXT-X-ENDLIST') return true;
+    return tag.name === 'EXT-X-PLAYLIST-TYPE'
+        && line.slice(line.indexOf(':') + 1).trim().toUpperCase() === 'VOD';
+}
+
+// How many links a rewrite maps between yields to the event loop.
+const REWRITE_YIELD_EVERY = 256;
 
 // `toProxyUrl` maps one absolute upstream URL to a URL on this server.
 // Anything that will not resolve, or is not http(s), is left untouched rather
@@ -222,36 +281,16 @@ const HLS_COMPLETE_PLAYLIST = /^\s*#EXT-X-(ENDLIST|PLAYLIST-TYPE:VOD)\b/im;
 // `toProxyUrl` may be async — the mapper used in production resolves DNS to
 // check the target before signing it — so this is async throughout.
 //
-// How many links a rewrite maps between yields to the event loop.
-const REWRITE_YIELD_EVERY = 256;
-
-// Whether a tag line can hold a link attribute at all; see rewriteUriAttrs.
-const HAS_LINK_ATTR = /URI=|X-ASSET-LIST=/i;
-
-// String.replace for an async replacer: replace() cannot await, so the matches
-// are walked by hand. `scanner` must be a global regex; it is reset first.
-async function replaceAsync(text, scanner, replacer) {
-    scanner.lastIndex = 0;
-    const parts = [];
-    let cursor = 0;
-    let match;
-    while ((match = scanner.exec(text)) !== null) {
-        parts.push(text.slice(cursor, match.index), await replacer(match));
-        cursor = match.index + match[0].length;
-    }
-    parts.push(text.slice(cursor));
-    return parts.join('');
-}
-
-// `toProxyUrl(url, playlist, { longLived })`: `playlist` says the target is a
-// nested playlist; `longLived` says the player will keep the link without
-// reloading this playlist, so it needs the long lifetime (see
-// HLS_LONG_SIGNATURE_TTL_MS).
+// `toProxyUrl(url, playlist, { longLived, optional })`: `playlist` says the
+// target is a nested playlist; `longLived` says the player will keep the link
+// without reloading this playlist, so it needs the long lifetime (see
+// HLS_LONG_SIGNATURE_TTL_MS); `optional` marks a link it may leave unproxied.
 async function rewriteHlsPlaylist(text, baseUrl, toProxyUrl, { deadline = null } = {}) {
-    const complete = HLS_COMPLETE_PLAYLIST.test(text);
+    // Set once every tag has been read, below, before any link is mapped.
+    let complete = false;
     let mappedCount = 0;
     // `optional`: a refused target is left as it is (null) instead of refusing
-    // the playlist; see HLS_OPTIONAL_URI_ATTR.
+    // the playlist; see linkKindOf.
     const mapUri = async (raw, playlist, { optional = false } = {}) => {
         // Checked here rather than around the whole pass because this is the only
         // point that awaits: a timer cannot interrupt an await chain, so the loop
@@ -290,24 +329,28 @@ async function rewriteHlsPlaylist(text, baseUrl, toProxyUrl, { deadline = null }
         throw err;
     };
 
-    // The link attributes on one tag line: real URI attributes first, then the
-    // optional client ones (HLS_OPTIONAL_URI_ATTR) on the result. The two
-    // patterns cannot match the same attribute. The scanners are this call's
-    // own: awaiting mid-scan, a shared one could have its lastIndex moved by a
-    // concurrent rewrite.
-    const uriScanner = new RegExp(HLS_URI_ATTR.source, HLS_URI_ATTR.flags);
-    const optionalScanner = new RegExp(HLS_OPTIONAL_URI_ATTR.source, HLS_OPTIONAL_URI_ATTR.flags);
-    const rewriteUriAttrs = async (body, playlist) => {
-        // Most tag lines (#EXTINF, #EXT-X-TARGETDURATION...) name no link.
-        if (!HAS_LINK_ATTR.test(body)) return body;
-        const withUris = await replaceAsync(body, uriScanner, async ([whole, boundary, raw]) => {
-            const mapped = await mapUri(raw, playlist);
-            return mapped ? `${boundary}URI="${mapped}"` : whole;
-        });
-        return replaceAsync(withUris, optionalScanner, async ([whole, boundary, name, raw]) => {
-            const mapped = await mapUri(raw, HLS_OPTIONAL_PLAYLIST_ATTRS.test(name), { optional: true });
-            return mapped ? `${boundary}${name}="${mapped}"` : whole;
-        });
+    // The link attributes of one tag line, each value replaced in place by its
+    // proxy link, always written quoted. Every other byte of the line is kept.
+    const rewriteTagLine = async (line, tag) => {
+        const parts = [];
+        let cursor = 0;
+        for (const attribute of tag.attributes) {
+            const kind = linkKindOf(attribute.name);
+            if (!kind) continue;
+            const mapped = await mapUri(
+                line.slice(attribute.start, attribute.end),
+                linkIsPlaylist(tag, attribute, kind),
+                { optional: kind === 'optional' }
+            );
+            if (!mapped) continue;
+            // With its quotes, if it had them: an unclosed one is closed here.
+            const from = attribute.quoted ? attribute.start - 1 : attribute.start;
+            const to = attribute.quoted ? Math.min(attribute.end + 1, line.length) : attribute.end;
+            parts.push(line.slice(cursor, from), `"${mapped}"`);
+            cursor = to;
+        }
+        parts.push(line.slice(cursor));
+        return parts.join('');
     };
 
     const out = [];
@@ -328,6 +371,18 @@ async function rewriteHlsPlaylist(text, baseUrl, toProxyUrl, { deadline = null }
     // segment URLs were rewritten. The split keeps each ending (odd indexes),
     // and each line is written back with its own, because some players are
     // strict about the line ending.
+    // Every tag is read once, up front: whether the playlist is complete decides
+    // the lifetime of the links on every line, those before #EXT-X-ENDLIST too.
+    // A line is a tag when it starts with '#', spaces in front allowed: read as a
+    // URI, an indented tag would resolve to the playlist's own URL plus a
+    // fragment and be replaced with a proxy link.
+    const tags = [];
+    for (let i = 0; i < lines.length; i += 2) {
+        if (!lines[i].trimStart().startsWith('#')) continue;
+        tags[i] = readTag(lines[i]);
+        if (isCompleteTag(tags[i], lines[i])) complete = true;
+    }
+
     for (let i = 0; i < lines.length; i += 2) {
         const body = lines[i];
         const eol = lines[i + 1] || '';
@@ -336,16 +391,10 @@ async function rewriteHlsPlaylist(text, baseUrl, toProxyUrl, { deadline = null }
             out.push(body + eol);
             continue;
         }
-        // trimStart, not startsWith alone: a tag with spaces in front of it is
-        // still a tag. Read as a URI, it would resolve to the playlist's own URL
-        // plus a fragment and replace the tag with a proxy link.
-        const tag = body.trimStart();
-        if (tag.startsWith('#')) {
-            // Which tag it is is read from `tag` too: the patterns start with ^#,
-            // so on the indented line they never matched, and a variant named by
-            // an indented STREAM-INF was signed as a segment.
-            out.push(await rewriteUriAttrs(body, HLS_PLAYLIST_URI_TAGS.test(tag)) + eol);
-            if (HLS_STREAM_INF_TAG.test(tag)) nextUriIsPlaylist = true;
+        const tag = tags[i];
+        if (tag) {
+            out.push(await rewriteTagLine(body, tag) + eol);
+            if (tag.name === 'EXT-X-STREAM-INF') nextUriIsPlaylist = true;
             continue;
         }
 

@@ -481,6 +481,25 @@ test('a playlist with bare \\r line endings is rewritten line by line, endings k
     expect(body.split('\r')[3]).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/[^\r]+\/proxy\/hls\?u=/);
 });
 
+test('a tag line is read as an attribute list, so every spelling of a link is found', async () => {
+    const rewrite = (text) => rewriteHlsPlaylist(text, 'http://cdn.test/p.m3u8', proxied);
+
+    // Unquoted: invalid HLS, but a panel that writes it would otherwise hand the
+    // player its own key URL, credentials and all. Written back quoted.
+    expect(await rewrite('#EXT-X-KEY:METHOD=AES-128,URI=http://cdn.test/k.bin\n'))
+        .toBe('#EXT-X-KEY:METHOD=AES-128,URI="PROXY(http://cdn.test/k.bin)"\n');
+    // A lower-case name is still the URI attribute, and keeps its spelling.
+    expect(await rewrite('#EXT-X-MAP:uri="init.mp4"\n')).toBe('#EXT-X-MAP:uri="PROXY(http://cdn.test/init.mp4)"\n');
+    // A comma inside a quoted value does not end the value.
+    expect(await rewrite('#EXT-X-DATERANGE:ID="a,b",X-ASSET-URI="http://cdn.test/ad.m3u8"\n'))
+        .toBe('#EXT-X-DATERANGE:ID="a,b",X-ASSET-URI="PROXY(http://cdn.test/ad.m3u8)"\n');
+    // Names that are not links are left alone, URLs in them included.
+    const iptv = '#EXTINF:-1 tvg-logo="http://logo.test/a.png",Name\n';
+    expect(await rewrite(iptv)).toBe(iptv);
+    expect(await rewrite('#EXT-X-SESSION-DATA:DATA-ID="x",XURI="http://cdn.test/a"\n'))
+        .toBe('#EXT-X-SESSION-DATA:DATA-ID="x",XURI="http://cdn.test/a"\n');
+});
+
 test('a URI attribute after a comma and a space is still rewritten', async () => {
     // Not valid HLS, but sloppy panels write it. Missing it would hand the
     // player the provider's own key URL, credentials and all.
