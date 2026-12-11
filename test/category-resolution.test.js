@@ -20,7 +20,11 @@ const {
     seriesStreamsCache,
     liveStreamsCache,
     selectCatalogSource,
-    CATALOG_KINDS
+    CATALOG_KINDS,
+    mergedCategoryCache,
+    CACHE_BUDGET,
+    CACHE_TTL,
+    sweepCaches
 } = require('./support/internals.js');
 
 const realFetch = global.fetch;
@@ -170,6 +174,28 @@ test('a genre merged from several categories is merged once, not per page', asyn
     const third = await selectCatalogSource(cfg, CATALOG_KINDS.movies, 'Action');
     expect(third.source).not.toBe(first.source);
     expect(third.items.map(m => m.name).sort()).toStrictEqual(['Alpha', 'Bravo', 'Echo']);
+});
+
+test('a kept genre merge is a weighed, swept cache entry, not memory outside the budget', async () => {
+    // It was kept in a WeakMap keyed by the first category list: never weighed
+    // against CACHE_MAX_MB and never swept, while holding every item of the
+    // other lists even after the cache had evicted them.
+    clearCaches();
+    mergedCategoryCache.clear();
+    stubProvider();
+    const cfg = { serverUrl: 'http://provider.test:8080', username: 'alice', password: 'secret' };
+
+    const first = await selectCatalogSource(cfg, CATALOG_KINDS.movies, 'Action');
+    expect(mergedCategoryCache.size, 'one entry for the merged genre').toBe(1);
+    const [entry] = mergedCategoryCache.values();
+    expect(entry.bytes, 'weighed').toBeGreaterThan(0);
+    expect(CACHE_BUDGET.order.has(entry), 'charged to CACHE_BUDGET').toBe(true);
+    expect((await selectCatalogSource(cfg, CATALOG_KINDS.movies, 'Action')).source, 'still reused').toBe(first.source);
+
+    // Past the cache lifetime the sweep reclaims it, budget and all.
+    sweepCaches(Date.now() + CACHE_TTL + 1000);
+    expect(mergedCategoryCache.size).toBe(0);
+    expect(CACHE_BUDGET.order.has(entry)).toBe(false);
 });
 
 // --- C4: an item filed under several categories -------------------------------

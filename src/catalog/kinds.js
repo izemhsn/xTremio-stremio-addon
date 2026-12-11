@@ -8,7 +8,15 @@
 // This is where the catalog meets the panel: the table names the loaders and the
 // list caches, which is why it is here and not in shelf.js, and why shelf.js takes
 // the `kind` it needs as an argument instead.
-const { accountCacheKey } = require('../cache/layers.js');
+const {
+    accountCacheKey,
+    registerSweepable,
+    CACHE_TTL,
+    CACHE_BUDGET,
+    CACHE_MAX_CATEGORY_LISTS
+} = require('../cache/layers.js');
+const { BoundedMap } = require('../cache/bounded-map.js');
+const { estimateBytes } = require('../net/read-capped.js');
 const { categoryNameOf } = require('../helpers.js');
 const {
     getCategories,
@@ -181,16 +189,22 @@ async function selectCatalogSource(cfg, kind, genre, now = Date.now()) {
     // by array identity, also works across pages and variants.
     const lists = await Promise.all(ids.map(id => getCategoryStreams(cfg, kind.categoryAction, id)));
     if (lists.length === 1) return { items: lists[0], source: lists[0], selection };
-    const merged = mergedCategoryList(lists, selection, kind.idField);
+    const merged = mergedCategoryList(cfg, kind, lists, selection);
     return { items: merged, source: merged, selection };
 }
 
 // Merged per-category lists, so paging a genre that spans several categories
-// does not re-merge and re-sort it per request. Keyed by the first list in a
-// WeakMap, so the merge goes with it. Each entry records which lists it was built
-// from by number, not by reference, so it never keeps an evicted list alive; a
-// refetch of any of them is a new array with a new number, and rebuilds it.
-const mergedCategoryLists = new WeakMap();
+// does not re-merge and re-sort it per request. A data cache like any other:
+// weighed against CACHE_MAX_MB, bounded and swept, because a merge holds the
+// items of every list it came from, those the category cache has since evicted
+// included. Keyed by account and genre. Each entry records which lists it was
+// built from by number (not by reference), and a refetch of any of them is a
+// new array with a new number, so the merge is rebuilt from the fresh lists.
+const mergedCategoryCache = registerSweepable(new BoundedMap({
+    maxEntries: CACHE_MAX_CATEGORY_LISTS,
+    maxAgeMs: CACHE_TTL,
+    ledger: CACHE_BUDGET
+}));
 const listNumbers = new WeakMap();
 let nextListNumber = 0;
 
@@ -203,17 +217,13 @@ function listNumber(list) {
     return n;
 }
 
-function mergedCategoryList(lists, selection, idField) {
+function mergedCategoryList(cfg, kind, lists, selection) {
+    const key = `${accountCacheKey(cfg)}\n${kind.categoryAction}\n${selection}`;
     const builtFrom = lists.map(listNumber).join(',');
-    let bySelection = mergedCategoryLists.get(lists[0]);
-    if (!bySelection) {
-        bySelection = new Map();
-        mergedCategoryLists.set(lists[0], bySelection);
-    }
-    const hit = bySelection.get(selection);
-    if (hit && hit.builtFrom === builtFrom) return hit.merged;
-    const merged = uniqueById(lists.flat(), idField);
-    bySelection.set(selection, { builtFrom, merged });
+    const hit = mergedCategoryCache.get(key);
+    if (hit && hit.builtFrom === builtFrom && hit.ts > Date.now() - CACHE_TTL) return hit.data;
+    const merged = uniqueById(lists.flat(), kind.idField);
+    mergedCategoryCache.set(key, { data: merged, ts: Date.now(), builtFrom, bytes: estimateBytes(merged) });
     return merged;
 }
 
@@ -223,5 +233,6 @@ module.exports = {
     DEGRADED_CATALOG_LOG_INTERVAL_MS,
     degradedCatalogLogged,
     noteDegradedCatalog,
+    mergedCategoryCache,
     selectCatalogSource
 };
