@@ -16,6 +16,10 @@ const { parseYear } = require('../xtream/data.js');
 // get_series_info call per match, so fewer are tried.
 const MAX_MOVIE_MATCHES = 10;
 const MAX_SERIES_MATCHES = 5;
+// Copies of a series that may be looked at to fill those five places. Some
+// copies give no link (cut into parts, or without the episode), so more than
+// five may be needed; each costs a get_series_info call, so it stays bounded.
+const MAX_SERIES_CANDIDATES = 15;
 
 // `tmdb` on most panels, `tmdb_id` on some. "0" and "" mean "none".
 function tmdbOf(item) {
@@ -158,6 +162,7 @@ function findMatches(list, { name, year, tmdbId }, { idField, limit }) {
 module.exports = {
     MAX_MOVIE_MATCHES,
     MAX_SERIES_MATCHES,
+    MAX_SERIES_CANDIDATES,
     tmdbOf,
     normalizeTitle,
     stripLeadingTags,

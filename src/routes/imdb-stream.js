@@ -23,7 +23,7 @@ const { titleOf, statedContainerExt, normalizeContainerExt, isNotWebReady } = re
 const { LOG_REQUESTS } = require('../xtream/client.js');
 const { getAllVodStreams, getAllSeriesStreams, getSeriesInfo, getVodInfo } = require('../xtream/data.js');
 const { IMDB_STREAMS, parseImdbId, getCinemetaMeta } = require('../imdb/cinemeta.js');
-const { findMatches, MAX_MOVIE_MATCHES, MAX_SERIES_MATCHES } = require('../imdb/match.js');
+const { findMatches, MAX_MOVIE_MATCHES, MAX_SERIES_MATCHES, MAX_SERIES_CANDIDATES } = require('../imdb/match.js');
 const { findEpisode } = require('../imdb/episodes.js');
 const { getBaseUrl } = require('../http/request.js');
 const { withCacheHints } = require('../http/extras.js');
@@ -127,39 +127,48 @@ async function sendEpisodeStreams(res, cfg, { imdbId, season, episode }, proxyBa
         getCinemetaMeta('series', imdbId),
         getAllSeriesStreams(cfg)
     ]);
-    const seriesMatches = findMatches(list, wanted, { idField: 'series_id', limit: MAX_SERIES_MATCHES });
+    const candidates = findMatches(list, wanted, { idField: 'series_id', limit: MAX_SERIES_CANDIDATES });
 
-    // One series failing (get_series_info is flaky) must not hide the others.
-    const infos = await Promise.allSettled(seriesMatches.map(s => getSeriesInfo(cfg, String(s.series_id))));
-
+    // Up to MAX_SERIES_MATCHES links, taken from the copies in id order. A copy
+    // can give no link (cut into parts, or without this episode), so when some
+    // places are still empty the next copies are tried — only as many as there
+    // are empty places, so the usual case (the first five all have it) costs
+    // five get_series_info calls, as before.
     const streams = [];
     let allStated = true;
-    infos.forEach((result, i) => {
-        const series = seriesMatches[i];
-        if (result.status === 'rejected') {
-            // A partial answer must not be cached as if it were complete.
-            allStated = false;
-            console.warn(`[imdb-stream] series ${series.series_id} info failed: ${result.reason?.message}`);
-            return;
-        }
-        // The episode in this copy, which may number it differently or be cut
-        // into parts (src/imdb/episodes.js).
-        const { episode: found, why } = findEpisode(result.value, wanted, season, episode);
-        if (why && LOG_REQUESTS) console.log(`[imdb-stream] series ${series.series_id} skipped: ${why}`);
-        if (!found) return;
-        if (statedContainerExt(found.container_extension) === null) allStated = false;
-        const ext = normalizeContainerExt(found.container_extension);
-        streams.push(playableStream(
-            `${proxyBase}/series/${found.id}.${ext}`,
-            titleOf(series.name) || '▶ Play',
-            ext,
-            // The same group the xTremio series route uses, so autoplay moves on
-            // to the next episode of the same copy.
-            `xtremio-series-${series.series_id}-${ext}`
-        ));
-    });
+    let tried = 0;
+    while (streams.length < MAX_SERIES_MATCHES && tried < candidates.length) {
+        const batch = candidates.slice(tried, tried + MAX_SERIES_MATCHES - streams.length);
+        tried += batch.length;
+        // One series failing (get_series_info is flaky) must not hide the others.
+        const infos = await Promise.allSettled(batch.map(s => getSeriesInfo(cfg, String(s.series_id))));
+        infos.forEach((result, i) => {
+            const series = batch[i];
+            if (result.status === 'rejected') {
+                // A partial answer must not be cached as if it were complete.
+                allStated = false;
+                console.warn(`[imdb-stream] series ${series.series_id} info failed: ${result.reason?.message}`);
+                return;
+            }
+            // The episode in this copy, which may number it differently or be cut
+            // into parts (src/imdb/episodes.js).
+            const { episode: found, why } = findEpisode(result.value, wanted, season, episode);
+            if (why && LOG_REQUESTS) console.log(`[imdb-stream] series ${series.series_id} skipped: ${why}`);
+            if (!found) return;
+            if (statedContainerExt(found.container_extension) === null) allStated = false;
+            const ext = normalizeContainerExt(found.container_extension);
+            streams.push(playableStream(
+                `${proxyBase}/series/${found.id}.${ext}`,
+                titleOf(series.name) || '▶ Play',
+                ext,
+                // The same group the xTremio series route uses, so autoplay moves on
+                // to the next episode of the same copy.
+                `xtremio-series-${series.series_id}-${ext}`
+            ));
+        });
+    }
     if (LOG_REQUESTS) {
-        console.log(`[imdb-stream] ${imdbId} S${season}E${episode}: ${seriesMatches.length} series match(es), ${streams.length} stream(s)`);
+        console.log(`[imdb-stream] ${imdbId} S${season}E${episode}: ${candidates.length} series match(es), ${tried} tried, ${streams.length} stream(s)`);
     }
 
     // Cached like the xTremio episode route: only when something was found and

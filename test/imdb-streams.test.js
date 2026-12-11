@@ -43,7 +43,12 @@ const SERIES = [
     // about 150 minutes each), numbered three different ways, as on a real panel.
     { series_id: 31, name: 'Sea (2025)', tmdb: '302063' },
     { series_id: 32, name: 'Sea (2025) ESUB', tmdb: '302063' },
-    { series_id: 33, name: 'Sea (2025) Dubbed', tmdb: '302063' }
+    { series_id: 33, name: 'Sea (2025) Dubbed', tmdb: '302063' },
+    // Seven copies of one show: the five lowest ids are cut into parts.
+    ...[41, 42, 43, 44, 45].map(id => ({ series_id: id, name: `Parts ${id}`, tmdb: '777' })),
+    ...[46, 47].map(id => ({ series_id: id, name: `Whole ${id}`, tmdb: '777' })),
+    // Seven copies of another, all whole.
+    ...[51, 52, 53, 54, 55, 56, 57].map(id => ({ series_id: id, name: `Copy ${id}`, tmdb: '888' }))
 ];
 
 // `count` episodes numbered from 1, `minutes` long, with ids from `firstId`.
@@ -65,8 +70,14 @@ const SERIES_INFO = {
     // Everything as season 1: its episode 32 is Cinemeta's S2E1.
     32: { episodes: { 1: seaEpisodes(41, 150, 3300) } },
     // Every episode cut into 45-minute parts: no part matches an episode number.
-    33: { episodes: { 1: seaEpisodes(45, 45, 3400) } }
+    33: { episodes: { 1: seaEpisodes(45, 45, 3400) } },
+    // A 10-episode season of one-hour episodes, as 30 parts of 20 minutes...
+    ...Object.fromEntries([41, 42, 43, 44, 45].map(id => [id, { episodes: { 1: seaEpisodes(30, 20, id * 100) } }])),
+    // ...or whole.
+    ...Object.fromEntries([46, 47, 51, 52, 53, 54, 55, 56, 57].map(id => [id, { episodes: { 1: seaEpisodes(10, 60, id * 100) } }]))
 };
+
+const TEN_EPISODES = Array.from({ length: 10 }, (_, i) => ({ season: 1, episode: i + 1 }));
 
 const SEA_VIDEOS = [
     ...Array.from({ length: 31 }, (_, i) => ({ season: 1, episode: i + 1 })),
@@ -80,7 +91,9 @@ const CINEMETA = {
     'movie/tt0000015': { meta: { name: 'No Container Listed', year: '2020', moviedb_id: 555 } },
     'movie/tt0000016': { meta: { name: 'No Container Anywhere', year: '2020', moviedb_id: 556 } },
     'series/tt0903747': { meta: { name: 'Breaking Bad', year: '2008–2013', moviedb_id: 1396 } },
-    'series/tt38647499': { meta: { name: 'Sea', year: '2025–', moviedb_id: 302063, runtime: '150 min', videos: SEA_VIDEOS } }
+    'series/tt38647499': { meta: { name: 'Sea', year: '2025–', moviedb_id: 302063, runtime: '150 min', videos: SEA_VIDEOS } },
+    'series/tt0000777': { meta: { name: 'Seven Copies', year: '2020', moviedb_id: 777, runtime: '60 min', videos: TEN_EPISODES } },
+    'series/tt0000888': { meta: { name: 'All Whole', year: '2020', moviedb_id: 888, runtime: '60 min', videos: TEN_EPISODES } }
 };
 
 let calls;
@@ -289,6 +302,21 @@ test('past the end of a one-season copy there is nothing to renumber', async () 
     // S2E12 is episode 43; the ESUB copy stops at 41 and the Arabic one at S2E10.
     const { body } = await get('/stream/series/tt38647499:2:12.json');
     expect(body).toEqual({ streams: [] });
+});
+
+// Review finding: copies left out (cut into parts) used up the five places.
+test('copies left out do not hide the good copies after them', async () => {
+    const { body } = await get('/stream/series/tt0000777:1:3.json');
+    expect(body.streams.map(s => [s.title, s.url])).toEqual([
+        ['Whole 46', `${base}/${CFG}/proxy/series/4602.mkv`],
+        ['Whole 47', `${base}/${CFG}/proxy/series/4702.mkv`]
+    ]);
+});
+
+test('when the first five copies all have the episode, no more are asked for', async () => {
+    const { body } = await get('/stream/series/tt0000888:1:3.json');
+    expect(body.streams.map(s => s.title)).toEqual(['Copy 51', 'Copy 52', 'Copy 53', 'Copy 54', 'Copy 55']);
+    expect(calls.filter(u => u.searchParams.get('action') === 'get_series_info')).toHaveLength(5);
 });
 
 test('xtremio_* ids are still answered by the existing stream route', async () => {
