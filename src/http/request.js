@@ -29,8 +29,11 @@ function parsePublicUrl(raw, log = console) {
     // invalid here too.
     const parsed = parseHttpUrl(raw);
     if (!parsed || parsed.hasCredentials) {
+        // The value is quoted so the operator can spot the typo, unless it holds
+        // an "@": then it may carry a password, which must not reach the logs.
+        const shown = String(raw).includes('@') ? '(value hidden: it may hold a password)' : JSON.stringify(raw);
         log.warn(
-            `[config] PUBLIC_URL ${JSON.stringify(raw)} is not a valid http(s) URL; ignoring it ` +
+            `[config] PUBLIC_URL ${shown} is not a valid http(s) URL; ignoring it ` +
             'and building install links from the request Host.'
         );
         return null;

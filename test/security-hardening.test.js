@@ -283,6 +283,22 @@ test('a blank or invalid PUBLIC_URL is ignored with a warning, never thrown or u
     }
 });
 
+test('a refused PUBLIC_URL never puts its password in the log', () => {
+    // The warning quoted the raw value, so a URL refused *because* it holds a
+    // username and password wrote that password into the container logs.
+    for (const value of [
+        'https://admin:hunter2@addon.example',
+        'ftp://admin:hunter2@addon.example',
+        'http://admin:hunter2@bad host'
+    ]) {
+        const log = collect();
+        expect(parsePublicUrl(value, log), value).toBeNull();
+        expect(log.entries.length, `${value} is still warned about once`).toBe(1);
+        expect(log.entries[0][1], value).toMatch(/PUBLIC_URL/);
+        expect(log.entries[0][1], `${value}: but not its password`).not.toMatch(/hunter2/);
+    }
+});
+
 test('a boot with an invalid PUBLIC_URL starts the server instead of crashing', async () => {
     // The unit test above covers the values; this shows the bootstrap goes
     // through it. Stopped as soon as it is up, rather than after a fixed wait.
