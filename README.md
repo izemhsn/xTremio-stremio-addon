@@ -297,6 +297,7 @@ To set one just for a single run: `PORT=4000 npm start` (in PowerShell:
 | `ALLOWED_PANEL_HOSTS` | *(any provider)* | Comma-separated list of provider hostnames this server accepts. |
 | `LOG_REQUESTS` | `false` | Set to `true` to log every meta and stream request, and every call to the provider. Errors are always logged. |
 | `IMDB_STREAMS` | `true` | Adds xTremio play links to movies and episodes in Stremio's own catalogs (Cinemeta), when your provider has the same title. Set to `false` to turn this off. |
+| `IMDB_EPISODE_MATCHING` | `true` | For episodes opened from Stremio's catalogs: also finds the episode in a copy that lists the whole show as season 1, and leaves out copies whose episodes are cut into parts. Set to `false` to look each episode up by its season and episode number only. |
 | `CINEMETA_URL` | `https://v3-cinemeta.strem.io` | Where titles are looked up for `IMDB_STREAMS`. Only change it if you run your own Cinemeta copy. It must be a **public address**: like every request the addon sends, it is blocked if it points to a private or local network (like `192.168.x.x` or `localhost`), unless `ALLOW_PRIVATE_NETWORKS` is on, which is for development only. A blocked address shows as an error in the log, and Cinemeta movies get no xTremio links. |
 | `ALLOW_PRIVATE_NETWORKS` | `false` | Set to `true` to allow a provider on your local network (like `192.168.x.x`). **For development only:** it turns off the check that stops people using your server to reach private addresses. |
 

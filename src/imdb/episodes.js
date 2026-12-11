@@ -21,6 +21,10 @@
 // When the data to judge by is missing (no runtime, no episode lengths, no
 // season lengths), nothing is guessed: the copy is read as numbered like Cinemeta,
 // as before, and is never renumbered.
+//
+// IMDB_EPISODE_MATCHING=false turns both off: every copy is read by season and
+// episode number only, as before this module existed.
+const IMDB_EPISODE_MATCHING = process.env.IMDB_EPISODE_MATCHING !== 'false';
 
 // Episodes shorter than this share of the show's runtime are parts. A split in
 // two is about 0.5; a copy of whole episodes is near 1 (120-minute files of a
@@ -189,6 +193,8 @@ function episodeNumbered(episodes, number) {
 function findEpisode(info, show, season, episode) {
     const seasons = copySeasons(info);
     const own = seasons.find(s => s.season === season);
+    // Switched off: the season's episode by its number, nothing else.
+    if (!IMDB_EPISODE_MATCHING) return { episode: own ? episodeNumbered(own.episodes, episode) : null, why: null };
     const total = Object.values(show?.seasonCounts || {}).reduce((sum, count) => sum + count, 0);
     // A copy with season 1 only may hold the whole show in it ("Kuruluş Osman":
     // 85 episodes as season 1), so it is measured against the whole show.
@@ -220,6 +226,7 @@ function findEpisode(info, show, season, episode) {
 }
 
 module.exports = {
+    IMDB_EPISODE_MATCHING,
     SPLIT_RUNTIME_RATIO,
     SPLIT_COUNT_RATIO,
     SPLIT_MIN_EXTRA_EPISODES,
