@@ -125,13 +125,18 @@ function hlsPrefixVerdict(text) {
 // are relative ("user/pass/123/456.ts"): it looks just like subtitle text. So
 // `secrets` (the account's password, raw and URL-encoded) are looked for too,
 // and text holding one is refused, whatever its shape.
+//
+// The control-byte test comes first, so the password is only looked for in what
+// could be playlist text. Looked for in binary, a 1-2 character password turned up
+// by chance in compressed video, and a seek in a movie now and then got a 502. A
+// playlist never holds a control byte, so this lets no playlist range through.
 const HLS_MID_SNIFF_BYTES = 1024;
 const NOT_PLAYLIST_TEXT = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
 
 function hlsMiddleVerdict(bytes, secrets = []) {
-    if (secrets.some(secret => secret && bytes.includes(secret))) return 'playlist';
     const text = bytes.toString('latin1');
     if (NOT_PLAYLIST_TEXT.test(text)) return 'other';
+    if (secrets.some(secret => secret && bytes.includes(secret))) return 'playlist';
     if (text.includes('#EXT') || text.includes('://')) return 'playlist';
     return bytes.length >= HLS_MID_SNIFF_BYTES ? 'other' : 'more';
 }

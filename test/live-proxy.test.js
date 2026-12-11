@@ -1160,6 +1160,18 @@ test('the middle-of-file check finds the password raw or URL-encoded', () => {
     expect(hlsMiddleVerdict(Buffer.from('Hello there.\n'))).toBe('more');
 });
 
+test('video bytes that happen to contain a short password are not taken for a playlist', () => {
+    // A 1-2 character password turns up in compressed video by chance (a seek
+    // in an mkv now and then). A control byte proves the range is not playlist
+    // text, so it is decided as video before the password is looked for.
+    const secrets = ['7a', encodeURIComponent('7a')];
+    const video = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x37, 0x61, 0x00, 0x9c, 0x02]);
+    expect(video.includes('7a')).toBe(true);
+    expect(hlsMiddleVerdict(video, secrets)).toBe('other');
+    // Playlist text holding the same short password is still refused.
+    expect(hlsMiddleVerdict(Buffer.from('alice/7a/1/2.ts\n'), secrets)).toBe('playlist');
+});
+
 test('a 206 of text from the middle of a file that is not a playlist is still relayed', async () => {
     const res = await realFetch(`${base}/${CFG}/proxy/live/24.ts`, { headers: { Range: 'bytes=5000-' } });
     expect(res.status).toBe(206);
