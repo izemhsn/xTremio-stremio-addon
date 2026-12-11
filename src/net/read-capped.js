@@ -46,8 +46,6 @@ const MAX_PARSED_TO_BODY_RATIO = 2;
 // an entry lives exactly as long as the value does.
 const parsedSizeEstimates = new WeakMap();
 
-// `onChunk` is called once per chunk read, which is how xtremioGet's idle deadline
-// knows the download is still moving.
 // Stops pulling a body off the socket before the caller throws its own error.
 async function stopReading(reader) {
     await reader.cancel().catch(() => {
@@ -56,6 +54,8 @@ async function stopReading(reader) {
     });
 }
 
+// `onChunk` is called once per chunk read, which is how xtremioGet's idle deadline
+// knows the download is still moving.
 async function readJsonCapped(res, label, maxBytes = MAX_UPSTREAM_BYTES, { onChunk = null } = {}) {
     // Trust a declared length to reject early, before reading a single byte.
     const declared = Number(res.headers?.get?.('content-length'));
