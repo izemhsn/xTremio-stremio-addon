@@ -28,6 +28,14 @@ function schemeOf(url) {
 const CONFIGURE_TIMEOUT_MS = 15000;
 const CONFIGURE_PROBE_TIMEOUT_MS = 6000;
 
+// With no scheme typed, https is tried first. When it answers but not as a
+// panel (an HTML page, JSON with no user_info), http is not tried: the same
+// password would go again in cleartext past a server that already answered,
+// and some panels answer a wrong password exactly that way. This says why it
+// stopped, and how to ask for http when that is where the panel is.
+const HTTPS_PROBE_NOT_A_PANEL = 'This server\'s https address did not answer as an Xtream panel. ' +
+    'If your panel uses http, enter the address starting with http:// instead.';
+
 // An https -> http move is baked into the token, so it is reported to the user.
 function describeDowngrade(requested, finalUrl, source) {
     if (schemeOf(requested) !== 'https' || schemeOf(finalUrl) !== 'http') return null;
@@ -147,7 +155,9 @@ async function validateXtremioCredentials(serverUrl, username, password) {
             const json = await readJsonCapped(res, 'credential check', 1024 * 1024);
             // `?.`: a panel answering a literal `null` threw here, and the catch
             // reported it as "Cannot reach that server", which it plainly could.
-            if (!json?.user_info) return { valid: false, error: 'Not a valid Xtream server' };
+            if (!json?.user_info) {
+                return { valid: false, error: guess && next ? HTTPS_PROBE_NOT_A_PANEL : 'Not a valid Xtream server' };
+            }
             if (json.user_info.auth !== 1) return { valid: false, error: 'Invalid username or password' };
             if (json.user_info.status !== 'Active') return { valid: false, error: `Account is ${json.user_info.status || 'inactive'}` };
 
@@ -219,6 +229,7 @@ async function validateXtremioCredentials(serverUrl, username, password) {
                 `${reason}${tryNext ? `; trying ${schemeOf(next.url)}` : ''}`
             );
             if (tryNext) continue;
+            if (answered && guess && next) return { valid: false, error: HTTPS_PROBE_NOT_A_PANEL };
             if (anyAnswered) return { valid: false, error: 'Not a valid Xtream server' };
             return {
                 valid: false,

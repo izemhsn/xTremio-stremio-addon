@@ -185,6 +185,19 @@ test('a guessed https that answers with an HTML page other than 404 is believed,
     }
 });
 
+test('when the guessed https answers but not as a panel, the message says to type http:// if the panel uses it', async () => {
+    // Nothing is retried over http, so the password is never re-sent in
+    // cleartext without being asked; but "Not a valid Xtream server" left the
+    // user with a panel that works over http and no idea why it was refused.
+    for (const opts of [{ httpsStatus: 200, httpsHtml: true }, { httpsStatus: 403, httpsHtml: true }, { httpsStatus: 200, httpsBody: {} }]) {
+        const attempted = stubWebsiteOnHttps(opts);
+        const result = await validateXtremioCredentials('provider.test', 'u', 'p');
+        expect(attempted, JSON.stringify(opts)).toStrictEqual(['https']);
+        expect(result.valid).toBe(false);
+        expect(result.error, JSON.stringify(opts)).toMatch(/enter the address starting with http:\/\//);
+    }
+});
+
 test('a guessed https that answers 404 with an HTML page still falls through to the http panel', async () => {
     // The common case: a website on 443 with no /player_api.php, the panel on 80.
     const attempted = stubWebsiteOnHttps({ httpsStatus: 404, httpsHtml: true });
