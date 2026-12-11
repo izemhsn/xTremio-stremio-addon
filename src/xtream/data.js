@@ -233,12 +233,16 @@ function setCachedSeriesInfo(cfg, seriesId, data) {
 // an uncached one would have returned: an unusable-but-present payload is
 // replayed, and a total failure re-throws.
 function setNegativeSeriesInfo(cfg, seriesId, { data, error }) {
+    const ts = Date.now();
     seriesInfoCache.set(seriesInfoCacheKey(cfg, seriesId), {
         data,
         error,
         negative: true,
-        ts: Date.now(),
+        ts,
         ttl: SERIES_INFO_NEGATIVE_TTL,
+        // SERIES_INFO_NEGATIVE_TTL_MS may be set longer than this map's age
+        // (CACHE_TTL); keepUntil is what stops the sweep reclaiming it early.
+        keepUntil: ts + SERIES_INFO_NEGATIVE_TTL,
         bytes: estimateBytes(data)
     });
 }
