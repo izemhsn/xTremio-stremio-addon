@@ -189,12 +189,16 @@ test('when the guessed https answers but not as a panel, the message says to typ
     // Nothing is retried over http, so the password is never re-sent in
     // cleartext without being asked; but "Not a valid Xtream server" left the
     // user with a panel that works over http and no idea why it was refused.
-    for (const opts of [{ httpsStatus: 200, httpsHtml: true }, { httpsStatus: 403, httpsHtml: true }, { httpsStatus: 200, httpsBody: {} }]) {
+    for (const opts of [{ httpsStatus: 200, httpsHtml: true }, { httpsStatus: 403, httpsHtml: true }, { httpsStatus: 200, httpsBody: {} }, { httpsStatus: 200, httpsBody: [] }]) {
         const attempted = stubWebsiteOnHttps(opts);
         const result = await validateXtremioCredentials('provider.test', 'u', 'p');
         expect(attempted, JSON.stringify(opts)).toStrictEqual(['https']);
         expect(result.valid).toBe(false);
         expect(result.error, JSON.stringify(opts)).toMatch(/enter the address starting with http:\/\//);
+        // Some real https panels answer a wrong password with `200 []`, so the
+        // message must not point only at http: a user with a typo would switch
+        // to http:// and send the same wrong password in cleartext.
+        expect(result.error, JSON.stringify(opts)).toMatch(/username and password/);
     }
 });
 

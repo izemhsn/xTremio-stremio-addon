@@ -31,10 +31,12 @@ const CONFIGURE_PROBE_TIMEOUT_MS = 6000;
 // With no scheme typed, https is tried first. When it answers but not as a
 // panel (an HTML page, JSON with no user_info), http is not tried: the same
 // password would go again in cleartext past a server that already answered,
-// and some panels answer a wrong password exactly that way. This says why it
-// stopped, and how to ask for http when that is where the panel is.
-const HTTPS_PROBE_NOT_A_PANEL = 'This server\'s https address did not answer as an Xtream panel. ' +
-    'If your panel uses http, enter the address starting with http:// instead.';
+// and some panels answer a wrong password exactly that way. Because a wrong
+// password looks the same, the message names both causes: pointing only at
+// http would send a user with a typo to retype it over cleartext.
+const HTTPS_PROBE_NOT_A_PANEL = 'This server\'s https address did not answer as an Xtream panel, ' +
+    'or did not accept these credentials. Check the username and password; ' +
+    'if your panel uses http, enter the address starting with http:// instead.';
 
 // An https -> http move is baked into the token, so it is reported to the user.
 function describeDowngrade(requested, finalUrl, source) {
