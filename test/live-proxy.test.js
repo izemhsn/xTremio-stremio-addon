@@ -515,6 +515,18 @@ test('an optional link the mapper fails to sign refuses the playlist; only a for
     expect(await rewriteHlsPlaylist(playlist, 'http://cdn.test/p.m3u8', foreign)).toBe(playlist);
 });
 
+test("a content-steering SERVER-URI on the provider's origin is proxied, a foreign one left", async () => {
+    // Only URI and X-...-URI were links, so a steering server named by
+    // EXT-X-CONTENT-STEERING reached the player with the credentials in it.
+    const mapper = async (u, playlist, { optional } = {}) =>
+        (u.startsWith('http://cdn.test') ? `PROXY[${playlist ? 'pl' : 'bytes'}](${u})` : (optional ? LEAVE_AS_IS : null));
+    const ours = '#EXT-X-CONTENT-STEERING:SERVER-URI="http://cdn.test/steer?username=u&password=p",PATHWAY-ID="A"\n';
+    expect(await rewriteHlsPlaylist(ours, 'http://cdn.test/p.m3u8', mapper))
+        .toBe('#EXT-X-CONTENT-STEERING:SERVER-URI="PROXY[bytes](http://cdn.test/steer?username=u&password=p)",PATHWAY-ID="A"\n');
+    const theirs = '#EXT-X-CONTENT-STEERING:SERVER-URI="https://steering.cdn.example/m.json"\n';
+    expect(await rewriteHlsPlaylist(theirs, 'http://cdn.test/p.m3u8', mapper)).toBe(theirs);
+});
+
 test('the production mapper leaves only a foreign optional link as it is', async () => {
     const mapper = makeHlsProxyMapper('http://addon.test', 'tok', new Set(['http://cdn.test']));
     expect(await mapper('https://ads.example.net/b.m3u8', true, { optional: true })).toBe(LEAVE_AS_IS);

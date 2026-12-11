@@ -231,15 +231,17 @@ function readAttributes(line, from) {
 // Whether an attribute holds a link the player would fetch, by its name. URI is
 // the spec's own, on EXT-X-KEY, EXT-X-MAP, EXT-X-MEDIA, EXT-X-PART and friends:
 // sub-resources exactly like segment lines, which leak the same credentials if
-// left alone. X-ASSET-URI, X-ASSET-LIST and other X-...-URI are client
-// attributes, such as an EXT-X-DATERANGE ad marker's, and optional: one on the
+// left alone. Any other name ending in -URI is a link too, and so is
+// X-ASSET-LIST: EXT-X-CONTENT-STEERING's SERVER-URI, an ad marker's
+// X-ASSET-URI, and whatever comes next. Those are optional: one on the
 // provider's own origin is proxied like any other, because it can carry the
-// account's credentials; one elsewhere (an ad server) is left as it is, and
-// does not refuse the playlist the way a real URI the proxy will not sign does.
+// account's credentials; one elsewhere (a steering or ad server) is left as it
+// is, and does not refuse the playlist the way a real URI the proxy will not
+// sign does.
 function linkKindOf(attributeName) {
     const name = attributeName.toUpperCase();
     if (name === 'URI') return 'required';
-    if (name === 'X-ASSET-LIST' || /^X-[A-Z0-9-]*-URI$/.test(name)) return 'optional';
+    if (name === 'X-ASSET-LIST' || /^[A-Z0-9-]+-URI$/.test(name)) return 'optional';
     return null;
 }
 
