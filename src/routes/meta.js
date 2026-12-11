@@ -17,6 +17,7 @@ const {
     typeMatchesId,
     toIsoDate,
     titleOf,
+    categoryNameOf,
     ratingOf,
     splitList,
     youtubeTrailers,
@@ -80,7 +81,9 @@ function buildLiveMeta(channel) {
         name: titleOf(channel.name) || undefined,
         poster: channel.stream_icon || undefined,
         posterShape: 'square',
-        genres: channel.category_name ? [channel.category_name] : [],
+        // As a string (categoryNameOf): a JSON_NUMERIC_CHECK panel sends "2024"
+        // or "0" as a number, and Stremio's genres are strings.
+        genres: categoryNameOf(channel) ? [categoryNameOf(channel)] : [],
         description: titleOf(channel.name) || undefined
     };
 }

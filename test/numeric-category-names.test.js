@@ -122,6 +122,22 @@ test('a bare catalog request whose first category has no name still shows it', a
     });
 });
 
+test("a live channel's details page lists a numeric category name as a string genre", async () => {
+    // buildLiveMeta put category_name into genres as it came: the number 2024
+    // where Stremio expects a string, and nothing at all for a category named 0.
+    await withPanel({
+        liveStreams: [
+            { stream_id: 403, name: 'Year Channel', category_id: 11, category_name: 2024 },
+            { stream_id: 404, name: 'Zero Channel', category_id: 12, category_name: 0 }
+        ]
+    }, async () => {
+        const year = await getJson(`meta/${encodeURIComponent('Live TV')}/xtremio_live_403.json`);
+        expect(year.meta.genres).toStrictEqual(['2024']);
+        const zero = await getJson(`meta/${encodeURIComponent('Live TV')}/xtremio_live_404.json`);
+        expect(zero.meta.genres).toStrictEqual(['0']);
+    });
+});
+
 test('a live shelf for a numeric category name is not empty', async () => {
     const { metas } = await getJson(`catalog/${encodeURIComponent('Live TV')}/xtremio_live/genre=2024.json`);
     expect(metas.map(m => m.name)).toStrictEqual(['Year Channel']);
