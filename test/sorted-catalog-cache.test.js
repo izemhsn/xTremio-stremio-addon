@@ -120,6 +120,32 @@ test('the memoised order is the order the sort produces', () => {
     expect(sortedOf(route, items).map(s => s.stream_id)).toStrictEqual(expected.map(s => s.stream_id));
 });
 
+test('the cached sort gives exactly the order catalogComparator defines, for every variant', () => {
+    // The sort works out each item's keys once rather than per comparison.
+    // Messy data on purpose: ties, missing and non-numeric fields, numeric
+    // strings, so the id tie-break and the `|| 0` fallbacks all take part.
+    const messy = Array.from({ length: 2000 }, (_, i) => ({
+        stream_id: i % 7 === 0 ? String(5000 - i) : 5000 - i,
+        series_id: 9000 - i,
+        name: `Item ${i}`,
+        added: i % 3 === 0 ? undefined : String(1700000000 + (i * 37) % 50),
+        last_modified: (i * 13) % 40,
+        rating: i % 4 === 0 ? 'N/A' : ((i * 7) % 11) / 2
+    }));
+    const now = Date.UTC(2026, 0, 15);
+    for (const kind of [CATALOG_KINDS.movies, CATALOG_KINDS.series]) {
+        for (const variant of ['new', 'popular', 'featured']) {
+            for (const when of [now, now + PERIOD_MS]) {
+                const route = parseCatalogId(`${kind === CATALOG_KINDS.movies ? 'xtremio_movies' : 'xtremio_series'}_${variant}`);
+                const items = messy.map(m => ({ ...m }));
+                const got = sortedCatalogItems(kind, route, { items, source: items, selection: 'all' }, when);
+                const expected = [...items].sort(catalogComparator(kind, variant, when));
+                expect(got.map(m => m.name), `${kind.idField} ${variant}`).toStrictEqual(expected.map(m => m.name));
+            }
+        }
+    }
+});
+
 test('the source list is never mutated', () => {
     const route = parseCatalogId('xtremio_movies_new');
     const items = movies(20);

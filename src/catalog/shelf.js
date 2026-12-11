@@ -65,18 +65,19 @@ function featuredEpoch(now) {
     return Math.floor(now / FEATURED_PERIOD_MS);
 }
 
-// Every comparator ends in the item id, making each sort a total order, so a page
-// does not depend on which source served the list. `now` is a parameter
-// only for testing the featured shuffle across periods.
-function catalogComparator(kind, variant, now = Date.now()) {
+// What each variant sorts by: one number per item (`keyOf`), descending or not,
+// and then the item id, which makes each sort a total order, so a page does not
+// depend on which source served the list. Null for an unsorted variant. Both
+// catalogComparator and sortedCatalogItems read this, so their orders cannot
+// differ. `now` is a parameter only for testing the featured shuffle across periods.
+function catalogSortKeys(kind, variant, now = Date.now()) {
     const idOf = s => parseInt(s[kind.idField]) || 0;
-    const byId = (a, b) => idOf(a) - idOf(b);
 
     if (variant === 'new' && kind.recencyField) {
-        return (a, b) => ((parseInt(b[kind.recencyField]) || 0) - (parseInt(a[kind.recencyField]) || 0)) || byId(a, b);
+        return { idOf, keyOf: s => parseInt(s[kind.recencyField]) || 0, descending: true };
     }
     if (variant === 'popular') {
-        return (a, b) => ((parseFloat(b.rating) || 0) - (parseFloat(a.rating) || 0)) || byId(a, b);
+        return { idOf, keyOf: s => parseFloat(s.rating) || 0, descending: true };
     }
     if (variant === 'featured') {
         // Seeded on the period, so the shuffle holds still while paginating. The
@@ -88,9 +89,22 @@ function catalogComparator(kind, variant, now = Date.now()) {
         // XOR then an odd multiplier: a bijection modulo 2^31, so distinct ids
         // cannot collide.
         const hash = s => (Math.imul(idOf(s) ^ dayKey, 2654435761) & 0x7fffffff);
-        return (a, b) => (hash(a) - hash(b)) || byId(a, b);
+        return { idOf, keyOf: hash, descending: false };
     }
     return null;
+}
+
+// Two items' keys, compared in a variant's order, then by id.
+function compareSortKeys(descending, keyA, keyB, idA, idB) {
+    return (descending ? keyB - keyA : keyA - keyB) || idA - idB;
+}
+
+// The order as a plain comparator, for anything sorting a list itself.
+function catalogComparator(kind, variant, now = Date.now()) {
+    const keys = catalogSortKeys(kind, variant, now);
+    if (!keys) return null;
+    const { idOf, keyOf, descending } = keys;
+    return (a, b) => compareSortKeys(descending, keyOf(a), keyOf(b), idOf(a), idOf(b));
 }
 
 // The lowercased title of each item in a list, memoised by the list's identity —
@@ -227,15 +241,31 @@ function rememberCatalogSelection(source, selection, items, now = Date.now()) {
 // is no order to remember; the filter that produced those items is remembered
 // separately, above.
 function sortedCatalogItems(kind, route, { items, source, selection }, now = Date.now()) {
-    const comparator = catalogComparator(kind, catalogVariant(route), now);
-    if (!comparator) return items;
+    const keys = catalogSortKeys(kind, catalogVariant(route), now);
+    if (!keys) return items;
 
     const views = catalogMemoFor(source, featuredEpoch(now), true).views;
     const key = catalogViewKey(route, selection);
     const hit = views.get(key);
     if (hit) return hit;
 
-    const sorted = [...items].sort(comparator);
+    // Each item's keys are worked out once, not once per comparison: a sort
+    // makes n log n comparisons, and parsing fields inside each one made a
+    // 100k-item list take about half a second, blocking every other request.
+    // The keys sit in number arrays and positions are sorted, not objects: one
+    // object per item cost nearly as much as the parsing it saved. A plain
+    // array of positions keeps the sort stable, so ties keep input order.
+    const { idOf, keyOf, descending } = keys;
+    const sortKeys = new Float64Array(items.length);
+    const ids = new Float64Array(items.length);
+    const order = new Array(items.length);
+    for (let i = 0; i < items.length; i++) {
+        sortKeys[i] = keyOf(items[i]);
+        ids[i] = idOf(items[i]);
+        order[i] = i;
+    }
+    order.sort((a, b) => compareSortKeys(descending, sortKeys[a], sortKeys[b], ids[a], ids[b]));
+    const sorted = order.map(i => items[i]);
     views.set(key, sorted);
     return sorted;
 }
