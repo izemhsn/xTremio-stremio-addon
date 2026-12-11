@@ -15,8 +15,9 @@
 const { parseHttpUrl } = require('../helpers.js');
 const { safeFetch, discardBody } = require('../net/safe-fetch.js');
 const { readJsonCapped } = require('../net/read-capped.js');
-const { createKeyedCache, CACHE_BUDGET } = require('../cache/layers.js');
+const { createKeyedCache, CACHE_BUDGET, CACHE_FAILURE_TTL } = require('../cache/layers.js');
 const { parseYear } = require('../xtream/data.js');
+const { isProgrammingError } = require('../http/errors.js');
 
 const IMDB_STREAMS = process.env.IMDB_STREAMS !== 'false';
 
@@ -44,10 +45,17 @@ const CINEMETA_TIMEOUT_MS = 8000;
 
 // Titles do not change names or TMDB ids, so a day is safe; the entries are a
 // few dozen bytes each, so many fit.
+//
+// A failure is kept too, but only for CACHE_FAILURE_TTL (a minute), as a
+// `{ failed, error }` entry. Without it, every movie or episode opened during a
+// Cinemeta outage waited out the full timeout, and a title Cinemeta answers 404
+// for was asked again on every open. A minute is short enough that a recovered
+// Cinemeta is used again almost at once.
 const CINEMETA_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const cinemetaCache = createKeyedCache({
     maxEntries: 5000,
     ttl: CINEMETA_CACHE_TTL_MS,
+    ttlFor: entry => (entry.failed ? CACHE_FAILURE_TTL : CINEMETA_CACHE_TTL_MS),
     ledger: CACHE_BUDGET
 });
 
@@ -60,8 +68,7 @@ function parseImdbId(id) {
     return { imdbId: match[1], season: Number(match[2]), episode: Number(match[3]) };
 }
 
-// The one fetch. Errors are thrown so the cache never keeps a failure: the
-// next request simply asks again.
+// The one fetch. It throws on any failure; getCinemetaMeta decides what to keep.
 async function fetchCinemetaMeta(type, imdbId) {
     const url = `${CINEMETA_URL}/meta/${type}/${imdbId}.json`;
     const controller = new AbortController();
@@ -97,9 +104,22 @@ async function fetchCinemetaMeta(type, imdbId) {
     }
 }
 
-// `type` is Stremio's: 'movie' or 'series'.
-function getCinemetaMeta(type, imdbId) {
-    return cinemetaCache.load(`${type}\n${imdbId}`, () => fetchCinemetaMeta(type, imdbId));
+// `type` is Stremio's: 'movie' or 'series'. Rejects on failure, a remembered
+// one included, with the same message as the first time, so the route logs and
+// answers the same either way.
+async function getCinemetaMeta(type, imdbId) {
+    const entry = await cinemetaCache.load(`${type}\n${imdbId}`, async () => {
+        try {
+            return await fetchCinemetaMeta(type, imdbId);
+        } catch (e) {
+            // A bug in this code is not Cinemeta's failure: thrown, not kept,
+            // so it shows up on every request until it is fixed.
+            if (isProgrammingError(e)) throw e;
+            return { failed: true, error: e.message };
+        }
+    });
+    if (entry.failed) throw new Error(entry.error);
+    return entry;
 }
 
 module.exports = {
