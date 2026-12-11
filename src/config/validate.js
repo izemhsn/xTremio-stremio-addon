@@ -135,7 +135,6 @@ async function validateXtremioCredentials(serverUrl, username, password) {
             const apiUrl = buildXtremioApiUrl({ serverUrl: url, username, password });
             const res = await safeFetch(apiUrl, { signal: controller.signal });
             answered = true;
-            anyAnswered = true;
 
             // On a guessed scheme, a 404 is a miss, not a verdict: the host's https
             // port often runs a website with no /player_api.php while the panel is
@@ -150,6 +149,10 @@ async function validateXtremioCredentials(serverUrl, username, password) {
                 );
                 continue;
             }
+            // Counted only past the skip above: a guessed scheme's 404 says
+            // nothing about whether the panel itself can be reached, and counting
+            // it called a panel that was down "Not a valid Xtream server".
+            anyAnswered = true;
             // Unauthenticated entry point against a user-supplied host: a small
             // cap here, since an auth response is tiny and anything large is abuse.
             const json = await readJsonCapped(res, 'credential check', 1024 * 1024);

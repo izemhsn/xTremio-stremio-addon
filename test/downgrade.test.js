@@ -198,6 +198,24 @@ test('when the guessed https answers but not as a panel, the message says to typ
     }
 });
 
+test('after the https 404 is skipped, an http panel that cannot be reached is reported as unreachable', async () => {
+    // The skipped 404 counted as "a server answered", which chose the message,
+    // so a panel that was down was called "Not a valid Xtream server".
+    const attempted = [];
+    global.fetch = async (url) => {
+        const scheme = new URL(url).protocol.replace(':', '');
+        attempted.push(scheme);
+        if (scheme === 'https') return { ok: false, status: 404, json: async () => ({ message: 'Not Found' }) };
+        throw Object.assign(new Error('connect refused'), { cause: { code: 'ECONNREFUSED' } });
+    };
+
+    const result = await validateXtremioCredentials('provider.test', 'u', 'p');
+
+    expect(attempted).toStrictEqual(['https', 'http']);
+    expect(result.valid).toBe(false);
+    expect(result.error).toMatch(/Cannot reach that server/);
+});
+
 test('a guessed https that answers 404 with an HTML page still falls through to the http panel', async () => {
     // The common case: a website on 443 with no /player_api.php, the panel on 80.
     const attempted = stubWebsiteOnHttps({ httpsStatus: 404, httpsHtml: true });
