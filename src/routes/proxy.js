@@ -64,6 +64,7 @@ router.all('/:config/proxy/:kind/:file', async (req, res) => {
         upstreamUrl,
         label: `${kind}/${streamId}.${ext}`,
         ext,
+        password: cfg.password,
         // If the response is an HLS playlist, its URIs are rewritten to point
         // back at /proxy/hls on this server.
         rewriteFor: (finalUrl, contentType) => {
@@ -110,6 +111,7 @@ router.all('/:config/proxy/hls', async (req, res) => {
         upstreamUrl,
         label: 'hls sub-resource',
         ext,
+        password: cfg.password,
         rewriteFor: (finalUrl, contentType) => {
             if (!looksLikePlaylist(ext, contentType)) return null;
             // `upstreamUrl` is included as well as `finalUrl` because a variant

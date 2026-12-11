@@ -27,6 +27,7 @@ const {
     decodeHlsTarget,
     signHlsTarget,
     hlsPrefixVerdict,
+    hlsMiddleVerdict,
     HLS_SIGNATURE_TTL_MS,
     LEAVE_AS_IS,
     makeHlsProxyMapper
@@ -161,6 +162,19 @@ function providerHandler(req, res) {
         res.writeHead(206, {
             'Content-Type': 'text/plain',
             'Content-Range': `bytes 200-${200 + part.length - 1}/5000`,
+            'Content-Length': part.length
+        });
+        return res.end(part);
+    }
+
+    // A short range from the last line of a playlist whose segment URIs are
+    // relative: no "#EXT", no "://", and shorter than the sniff window, so the
+    // shape alone cannot tell it from subtitle text. The credentials are there.
+    if (req.url === `/live/${creds}/27.ts`) {
+        const part = Buffer.from(`${creds}/123/456.ts\n`, 'utf8');
+        res.writeHead(206, {
+            'Content-Type': 'text/plain',
+            'Content-Range': `bytes 300-${300 + part.length - 1}/${300 + part.length}`,
             'Content-Length': part.length
         });
         return res.end(part);
@@ -1123,6 +1137,27 @@ test('a short 206 from inside a playlist URL line, with no #EXT in it, is refuse
 
     expect(body, `password leaked in a relayed body:\n${body}`).not.toContain(PASSWORD);
     expect(res.status).toBe(502);
+});
+
+test('a short 206 from a relative playlist line holding the password is refused', async () => {
+    // Its shape is the subtitle block's below, so it is the password itself
+    // that marks it: relayed, it would hand the player the account credentials.
+    const res = await realFetch(`${base}/${CFG}/proxy/live/27.ts`, { headers: { Range: 'bytes=300-' } });
+    const body = await res.text();
+
+    expect(body, `password leaked in a relayed body:\n${body}`).not.toContain(PASSWORD);
+    expect(res.status).toBe(502);
+});
+
+test('the middle-of-file check finds the password raw or URL-encoded', () => {
+    // Provider paths carry the password URL-encoded, so "p@ss/w" arrives as
+    // "p%40ss%2Fw"; either form in the range marks it.
+    const secrets = ['p@ss/w', encodeURIComponent('p@ss/w')];
+    expect(hlsMiddleVerdict(Buffer.from('alice/p@ss/w/1/2.ts\n'), secrets)).toBe('playlist');
+    expect(hlsMiddleVerdict(Buffer.from('alice/p%40ss%2Fw/1/2.ts\n'), secrets)).toBe('playlist');
+    // Text without it keeps the old rules: undecided while short, as before.
+    expect(hlsMiddleVerdict(Buffer.from('Hello there.\n'), secrets)).toBe('more');
+    expect(hlsMiddleVerdict(Buffer.from('Hello there.\n'))).toBe('more');
 });
 
 test('a 206 of text from the middle of a file that is not a playlist is still relayed', async () => {

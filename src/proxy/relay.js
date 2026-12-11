@@ -120,10 +120,16 @@ function hlsPrefixVerdict(text) {
 // treated as a playlist and refused. Text with neither, such as a subtitle
 // block inside a video, is relayed. A subtitle that itself names a URL would be
 // refused on a seek starting right there: rare, and the player retries.
+//
+// Shape alone cannot catch a short range from a playlist whose segment URIs
+// are relative ("user/pass/123/456.ts"): it looks just like subtitle text. So
+// `secrets` (the account's password, raw and URL-encoded) are looked for too,
+// and text holding one is refused, whatever its shape.
 const HLS_MID_SNIFF_BYTES = 1024;
 const NOT_PLAYLIST_TEXT = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
 
-function hlsMiddleVerdict(bytes) {
+function hlsMiddleVerdict(bytes, secrets = []) {
+    if (secrets.some(secret => secret && bytes.includes(secret))) return 'playlist';
     const text = bytes.toString('latin1');
     if (NOT_PLAYLIST_TEXT.test(text)) return 'other';
     if (text.includes('#EXT') || text.includes('://')) return 'playlist';
@@ -146,8 +152,8 @@ function rangeStart(contentRange) {
 // whitespace the tag tolerates cannot hold it open either.
 //
 // `middle` switches to hlsMiddleVerdict and its larger window, for a 206 that
-// starts after byte 0.
-function sniffPlaylistStart(stream, { middle = false } = {}) {
+// starts after byte 0; `secrets` are handed to it.
+function sniffPlaylistStart(stream, { middle = false, secrets = [] } = {}) {
     const maxBytes = middle ? HLS_MID_SNIFF_BYTES : HLS_SNIFF_BYTES;
     return new Promise((resolve, reject) => {
         const chunks = [];
@@ -155,7 +161,7 @@ function sniffPlaylistStart(stream, { middle = false } = {}) {
         let filled = 0;
         const verdict = () => {
             const bytes = prefix.subarray(0, filled);
-            if (middle) return hlsMiddleVerdict(bytes);
+            if (middle) return hlsMiddleVerdict(bytes, secrets);
             // A byte-order mark split across chunks: EF or EF BB alone decode
             // to U+FFFD, which would rule the body out before the rest of the
             // mark and the #EXTM3U after it arrive. Wait for more instead.
@@ -234,8 +240,9 @@ function normalizeAcceptRanges({ status, upstreamValue, sentRange, sentIfRange }
 //   3b. streamToClient         — anything else: stream the bytes as they arrive
 //
 // `rewriteFor(finalUrl, contentType)` returns a mapper for playlist URIs, or
-// null to stream the body untouched.
-async function relayUpstream(req, res, { upstreamUrl, label, ext, rewriteFor }) {
+// null to stream the body untouched. `password` is the account's: a 206 from
+// the middle of a body that holds it is refused (see hlsMiddleVerdict).
+async function relayUpstream(req, res, { upstreamUrl, label, ext, rewriteFor, password = '' }) {
     const { headers, sentRange, sentIfRange } = upstreamRequestHeaders(req, ext);
 
     // One controller per relay. Aborting it cancels the upstream request, which
@@ -276,7 +283,7 @@ async function relayUpstream(req, res, { upstreamUrl, label, ext, rewriteFor }) 
     if (mapper && req.method !== 'HEAD') {
         return relayRewrittenPlaylist(ctx, { upstream, finalUrl, contentType, mapper });
     }
-    return streamToClient(ctx, { upstream, contentType, mapper, sentRange, sentIfRange });
+    return streamToClient(ctx, { upstream, contentType, mapper, sentRange, sentIfRange, password });
 }
 
 // Step 1. The headers sent to the provider, and whether a range was asked for —
@@ -448,7 +455,7 @@ const FORWARDED_HEADERS = [
 
 // Step 3b. Everything that is not a rewritten playlist: video files, live
 // segments, and HEAD requests. The bytes are piped through as they arrive.
-async function streamToClient(ctx, { upstream, contentType, mapper, sentRange, sentIfRange }) {
+async function streamToClient(ctx, { upstream, contentType, mapper, sentRange, sentIfRange, password }) {
     const { req, res, label, abort, isAbortErr } = ctx;
 
     // A playlist can also arrive where only bytes were expected — a segment
@@ -469,8 +476,10 @@ async function streamToClient(ctx, { upstream, contentType, mapper, sentRange, s
         const stream = Readable.fromWeb(upstream.body);
         // A 206 that starts after byte 0 cannot show #EXTM3U; see hlsMiddleVerdict.
         const middle = upstream.status === 206 && rangeStart(upstream.headers.get('content-range')) > 0;
+        // Raw and as the provider URL encodes it in a path.
+        const secrets = password ? [password, encodeURIComponent(password)] : [];
         try {
-            sniffed = { stream, ...await sniffPlaylistStart(stream, { middle }) };
+            sniffed = { stream, ...await sniffPlaylistStart(stream, { middle, secrets }) };
         } catch (e) {
             if (!isAbortErr(e)) console.warn(`[proxy] upstream body failed for ${label}: ${e.message}`);
             stream.destroy();
@@ -740,6 +749,7 @@ module.exports = {
     hlsOriginVetCache,
     vetHlsOrigin,
     hlsPrefixVerdict,
+    hlsMiddleVerdict,
     normalizeAcceptRanges,
     relayUpstream,
     panelOrigin,
