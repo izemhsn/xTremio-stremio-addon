@@ -4,10 +4,11 @@
 // a movie or episode from its own catalog. This route answers with this
 // account's copies of that title, found by TMDB id (see src/imdb/match.js).
 //
-// It is mounted *before* the xTremio stream route and calls next() for any id
-// that is not an IMDb id, or when IMDB_STREAMS=false — so every existing
-// `xtremio_*` request reaches src/routes/stream.js exactly as before, and with the
-// feature off a `tt` request gets that route's old answer (no streams).
+// It is mounted *before* the xTremio stream route and calls next() for anything
+// that is not a Cinemeta request — an id parseImdbId refuses ("ttabc"), an id
+// with the wrong type ("series" for a bare movie id), or any id at all when
+// IMDB_STREAMS=false — so every such request reaches src/routes/stream.js and gets
+// exactly the answer it got before this route existed.
 //
 // Like the xTremio stream route, every URL handed out points at this server's
 // /proxy routes, never at the provider: provider URLs carry the account's
@@ -27,25 +28,24 @@ const { isProgrammingError, logRouteError } = require('../http/errors.js');
 
 const router = express.Router();
 
+// Whether a request is one this route answers: a Cinemeta movie id with type
+// `movie`, or a Cinemeta episode id with type `series` — the pairs Stremio sends.
+function isCinemetaRequest(parsed, type) {
+    if (!parsed) return false;
+    return type === (parsed.season === null ? 'movie' : 'series');
+}
+
 router.get('/:config/stream/:type/:id.json', async (req, res, next) => {
     const { id, type } = req.params;
+    const parsed = IMDB_STREAMS ? parseImdbId(id) : null;
     // Not ours: the xTremio stream route handles it, untouched.
-    if (!IMDB_STREAMS || !String(id).startsWith('tt')) return next();
+    if (!isCinemetaRequest(parsed, type)) return next();
 
     // Failed answers must not be cached; see the catalog route.
     res.setHeader('Cache-Control', 'no-store');
     const cfg = decodeConfig(req.params.config);
     if (!cfg) return res.json({ streams: [] });
     if (LOG_REQUESTS) console.log(`[imdb-stream] type=${JSON.stringify(type)} id=${JSON.stringify(id)}`);
-
-    const parsed = parseImdbId(id);
-    // A bare id is a movie and an id with season and episode is an episode;
-    // Stremio always sends them with those types.
-    const expectedType = parsed && (parsed.season === null ? 'movie' : 'series');
-    if (!parsed || type !== expectedType) {
-        console.warn(`[imdb-stream] bad request: type=${JSON.stringify(type)} id=${JSON.stringify(id)}`);
-        return res.status(400).json({ streams: [] });
-    }
 
     const proxyBase = `${getBaseUrl(req)}/${req.params.config}/proxy`;
     try {

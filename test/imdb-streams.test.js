@@ -137,17 +137,22 @@ test('an invalid token gets no streams and makes no outbound call', async () => 
     expect(calls).toHaveLength(0);
 });
 
-test('a malformed id or a mismatched type is a 400', async () => {
+test('a malformed id or a mismatched type is left to the existing stream route', async () => {
+    // Not a Cinemeta request, so the route passes it on, and the existing stream
+    // route gives the answer it always gave for these: 200 with no streams, and
+    // nothing fetched from Cinemeta or the panel.
     for (const path of [
         '/stream/movie/tt12x.json',
+        '/stream/movie/ttabc.json',
         '/stream/movie/tt1:1.json',
         '/stream/series/tt0903747:a:2.json',
         '/stream/series/tt1375666.json',
         '/stream/movie/tt0903747:1:2.json',
-        '/stream/XT-Movies/tt1375666.json'
+        '/stream/XT-Movies/tt1375666.json',
+        '/stream/Live%20TV/tt123.json'
     ]) {
         const { status, body } = await get(path);
-        expect(status, path).toBe(400);
+        expect(status, path).toBe(200);
         expect(body, path).toEqual({ streams: [] });
     }
     expect(calls).toHaveLength(0);
