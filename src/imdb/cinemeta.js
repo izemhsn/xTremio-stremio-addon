@@ -1,4 +1,5 @@
-// Cinemeta lookups: an IMDb id in, the title's name, year and TMDB id out.
+// Cinemeta lookups: an IMDb id in, the title's name, year and TMDB id out (and,
+// for a series, its season lengths and episode runtime).
 //
 // Stremio's own catalog (Cinemeta) names movies and episodes by IMDb id
 // ("tt1375666", "tt0903747:1:2"). Xtream panels know nothing about IMDb, but most
@@ -18,6 +19,7 @@ const { readJsonCapped } = require('../net/read-capped.js');
 const { createKeyedCache, CACHE_BUDGET, CACHE_FAILURE_TTL } = require('../cache/layers.js');
 const { parseYear } = require('../xtream/data.js');
 const { isProgrammingError } = require('../http/errors.js');
+const { countSeasonEpisodes, parseRuntimeMinutes } = require('./episodes.js');
 
 const IMDB_STREAMS = process.env.IMDB_STREAMS !== 'false';
 
@@ -89,10 +91,18 @@ async function fetchCinemetaMeta(type, imdbId) {
         if (!name && !tmdbId) throw new Error(`cinemeta has no usable data for ${type}/${imdbId}`);
         // Only what matching needs is kept, so a cached series is not its whole
         // episode list.
-        return {
+        const found = {
             name,
             year: parseYear(meta.year ?? meta.releaseInfo) ?? null,
             tmdbId
+        };
+        if (type !== 'series') return found;
+        // For finding an episode in a copy numbered differently, or cut into
+        // parts (see src/imdb/episodes.js): a few numbers per season.
+        return {
+            ...found,
+            seasonCounts: countSeasonEpisodes(meta.videos),
+            runtimeMinutes: parseRuntimeMinutes(meta.runtime)
         };
     } catch (e) {
         if (controller.signal.aborted) {

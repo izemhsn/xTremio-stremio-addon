@@ -38,14 +38,40 @@ const VOD = [
 
 const SERIES = [
     { series_id: 21, name: 'Breaking Bad_sub', tmdb: '1396' },
-    { series_id: 22, name: 'Breaking Bad-eng', tmdb: '1396' }
+    { series_id: 22, name: 'Breaking Bad-eng', tmdb: '1396' },
+    // Three copies of one show (Cinemeta: 31 episodes in season 1, 12 in season 2,
+    // about 150 minutes each), numbered three different ways, as on a real panel.
+    { series_id: 31, name: 'Sea (2025)', tmdb: '302063' },
+    { series_id: 32, name: 'Sea (2025) ESUB', tmdb: '302063' },
+    { series_id: 33, name: 'Sea (2025) Dubbed', tmdb: '302063' }
 ];
+
+// `count` episodes numbered from 1, `minutes` long, with ids from `firstId`.
+function seaEpisodes(count, minutes, firstId) {
+    return Array.from({ length: count }, (_, i) => ({
+        id: String(firstId + i),
+        episode_num: i + 1,
+        container_extension: 'mkv',
+        info: { duration_secs: minutes * 60 }
+    }));
+}
 
 const SERIES_INFO = {
     21: { episodes: { 1: [{ id: '501', episode_num: 1, container_extension: 'mkv' }, { id: '502', episode_num: 2, container_extension: 'mkv' }] } },
     // A padded season key and a string episode number, as some panels send.
-    22: { episodes: { '01': [null, { id: '601', episode_num: '2', container_extension: 'mp4' }] } }
+    22: { episodes: { '01': [null, { id: '601', episode_num: '2', container_extension: 'mp4' }] } },
+    // Seasons as Cinemeta has them.
+    31: { episodes: { 1: seaEpisodes(31, 150, 3100), 2: seaEpisodes(10, 150, 3200) } },
+    // Everything as season 1: its episode 32 is Cinemeta's S2E1.
+    32: { episodes: { 1: seaEpisodes(41, 150, 3300) } },
+    // Every episode cut into 45-minute parts: no part matches an episode number.
+    33: { episodes: { 1: seaEpisodes(45, 45, 3400) } }
 };
+
+const SEA_VIDEOS = [
+    ...Array.from({ length: 31 }, (_, i) => ({ season: 1, episode: i + 1 })),
+    ...Array.from({ length: 12 }, (_, i) => ({ season: 2, episode: i + 1 }))
+];
 
 const CINEMETA = {
     'movie/tt1375666': { meta: { name: 'Inception', year: '2010', moviedb_id: 27205 } },
@@ -53,7 +79,8 @@ const CINEMETA = {
     'movie/tt9999999': { meta: { name: 'Nothing Here', year: '2020', moviedb_id: 1 } },
     'movie/tt0000015': { meta: { name: 'No Container Listed', year: '2020', moviedb_id: 555 } },
     'movie/tt0000016': { meta: { name: 'No Container Anywhere', year: '2020', moviedb_id: 556 } },
-    'series/tt0903747': { meta: { name: 'Breaking Bad', year: '2008–2013', moviedb_id: 1396 } }
+    'series/tt0903747': { meta: { name: 'Breaking Bad', year: '2008–2013', moviedb_id: 1396 } },
+    'series/tt38647499': { meta: { name: 'Sea', year: '2025–', moviedb_id: 302063, runtime: '150 min', videos: SEA_VIDEOS } }
 };
 
 let calls;
@@ -236,6 +263,32 @@ test('an episode the panel does not have gets no streams', async () => {
     const { body, cacheControl } = await get('/stream/series/tt0903747:1:9.json');
     expect(body).toEqual({ streams: [] });
     expect(cacheControl).toBe('no-store');
+});
+
+test('season 2 is found in a copy that lists the whole show as season 1', async () => {
+    const { body } = await get('/stream/series/tt38647499:2:1.json');
+    expect(body.streams.map(s => [s.title, s.url])).toEqual([
+        ['Sea (2025)', `${base}/${CFG}/proxy/series/3200.mkv`],
+        // Episode 32 of the one-season copy: 31 of season 1, then the first of season 2.
+        ['Sea (2025) ESUB', `${base}/${CFG}/proxy/series/3331.mkv`]
+    ]);
+    // Autoplay stays on the same copy.
+    expect(body.streams[1].behaviorHints.bingeGroup).toBe('xtremio-series-32-mkv');
+});
+
+test('a copy whose episodes are cut into parts gets no links, in season 1 either', async () => {
+    const { body } = await get('/stream/series/tt38647499:1:5.json');
+    expect(body.streams.map(s => s.title)).toEqual(['Sea (2025)', 'Sea (2025) ESUB']);
+    expect(body.streams.map(s => s.url)).toEqual([
+        `${base}/${CFG}/proxy/series/3104.mkv`,
+        `${base}/${CFG}/proxy/series/3304.mkv`
+    ]);
+});
+
+test('past the end of a one-season copy there is nothing to renumber', async () => {
+    // S2E12 is episode 43; the ESUB copy stops at 41 and the Arabic one at S2E10.
+    const { body } = await get('/stream/series/tt38647499:2:12.json');
+    expect(body).toEqual({ streams: [] });
 });
 
 test('xtremio_* ids are still answered by the existing stream route', async () => {

@@ -2,7 +2,9 @@
 //
 // Stremio asks every addon that declares `tt` ids for streams when a user opens
 // a movie or episode from its own catalog. This route answers with this
-// account's copies of that title, found by TMDB id (see src/imdb/match.js).
+// account's copies of that title, found by TMDB id (see src/imdb/match.js), and
+// for an episode, the episode in each copy (src/imdb/episodes.js: copies may
+// number seasons differently, and copies cut into parts are left out).
 //
 // It is mounted *before* the xTremio stream route and calls next() for anything
 // that is not a Cinemeta request — an id parseImdbId refuses ("ttabc"), an id
@@ -22,6 +24,7 @@ const { LOG_REQUESTS } = require('../xtream/client.js');
 const { getAllVodStreams, getAllSeriesStreams, getSeriesInfo, getVodInfo } = require('../xtream/data.js');
 const { IMDB_STREAMS, parseImdbId, getCinemetaMeta } = require('../imdb/cinemeta.js');
 const { findMatches, MAX_MOVIE_MATCHES, MAX_SERIES_MATCHES } = require('../imdb/match.js');
+const { findEpisode } = require('../imdb/episodes.js');
 const { getBaseUrl } = require('../http/request.js');
 const { withCacheHints } = require('../http/extras.js');
 const { isProgrammingError, logRouteError } = require('../http/errors.js');
@@ -119,15 +122,6 @@ async function sendMovieStreams(res, cfg, { imdbId }, proxyBase) {
     });
 }
 
-// The episode list of one season. Panels key seasons as strings ("1"), and
-// some pad them ("01"), so the keys are compared as numbers.
-function seasonEpisodes(info, season) {
-    const episodes = info?.episodes;
-    if (!episodes || typeof episodes !== 'object') return [];
-    const key = Object.keys(episodes).find(k => Number(k) === season);
-    return key !== undefined && Array.isArray(episodes[key]) ? episodes[key] : [];
-}
-
 async function sendEpisodeStreams(res, cfg, { imdbId, season, episode }, proxyBase) {
     const [wanted, list] = await Promise.all([
         getCinemetaMeta('series', imdbId),
@@ -148,9 +142,10 @@ async function sendEpisodeStreams(res, cfg, { imdbId, season, episode }, proxyBa
             console.warn(`[imdb-stream] series ${series.series_id} info failed: ${result.reason?.message}`);
             return;
         }
-        // A provider's list can hold null entries; the meta route skips them too.
-        const found = seasonEpisodes(result.value, season)
-            .find(e => e && Number(e.episode_num) === episode && /^\d+$/.test(String(e.id)));
+        // The episode in this copy, which may number it differently or be cut
+        // into parts (src/imdb/episodes.js).
+        const { episode: found, why } = findEpisode(result.value, wanted, season, episode);
+        if (why && LOG_REQUESTS) console.log(`[imdb-stream] series ${series.series_id} skipped: ${why}`);
         if (!found) return;
         if (statedContainerExt(found.container_extension) === null) allStated = false;
         const ext = normalizeContainerExt(found.container_extension);

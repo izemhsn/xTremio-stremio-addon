@@ -389,6 +389,11 @@ the provider every time. When a limit is reached, the oldest entries are removed
   "FR - …"). Titles are found by their TMDB id, or by name and year when the provider
   gives no TMDB id. If you installed the addon before this feature, install it again
   with the same link so Stremio picks it up.
+  For episodes, a copy that lists the whole show as season 1 is still found (season 2
+  episode 1 is its episode right after the last one of season 1). A copy whose
+  episodes are cut into parts (one episode as two or three shorter files, common in
+  dubbed versions) gets no link for that season, because its episode numbers are
+  not the show's.
 
 ---
 
