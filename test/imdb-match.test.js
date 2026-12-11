@@ -99,6 +99,26 @@ describe('title cleaning', () => {
         // Part of the title, not a year.
         expect(itemYear({ name: 'Blade Runner 2049' })).toBeNull();
     });
+
+    test('itemYear reads the year at the end, never a title that starts with one', () => {
+        expect(itemYear({ name: 'FR - 1917 (2019)' })).toBe(2019);
+        expect(itemYear({ name: 'EN - 2001: A Space Odyssey' })).toBeNull();
+        expect(itemYear({ name: 'EN - 2012' })).toBeNull();
+        expect(itemYear({ name: 'Inception (2010) [4K]' })).toBe(2010);
+        expect(itemYear({ name: 'Tantara (2026)_sub' })).toBe(2026);
+        expect(itemYear({ name: 'AR - AR - Inception - 2010_sub' })).toBe(2010);
+    });
+
+    test('a title with a colon or a dash after a short all-caps word keeps its whole name', () => {
+        for (const [raw, wrong] of [
+            ['TRON: Legacy', 'legacy'],
+            ['CSI: Miami', 'miami'],
+            ['NCIS: Los Angeles', 'los angeles'],
+            ['FBI: International', 'international']
+        ]) {
+            expect([...panelTitleKeys(raw)], raw).not.toContain(wrong);
+        }
+    });
 });
 
 describe('findMatches', () => {
@@ -131,6 +151,16 @@ describe('findMatches', () => {
     test('a year one off still matches; an unknown year does not block', () => {
         expect(findMatches(list, { name: 'Old Movie', year: 2000, tmdbId: '' }, OPTS).map(i => i.stream_id)).toEqual([40]);
         expect(findMatches(list, { name: 'Old Movie', year: null, tmdbId: '' }, OPTS).map(i => i.stream_id)).toEqual([40, 41]);
+    });
+
+    test('a film whose title is a year is still found by name', () => {
+        const films = [{ stream_id: 50, name: 'FR - 1917 (2019)' }];
+        expect(findMatches(films, { name: '1917', year: 2019, tmdbId: '' }, OPTS).map(i => i.stream_id)).toEqual([50]);
+    });
+
+    test('a different title that ends the same way is not offered', () => {
+        const films = [{ stream_id: 60, name: 'TRON: Legacy (2010)' }];
+        expect(findMatches(films, { name: 'Legacy', year: 2010, tmdbId: '' }, OPTS)).toEqual([]);
     });
 
     test('respects the limit', () => {

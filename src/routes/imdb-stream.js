@@ -18,12 +18,12 @@ const express = require('express');
 const { decodeConfig } = require('../config/token.js');
 const { titleOf, statedContainerExt, normalizeContainerExt, isNotWebReady } = require('../helpers.js');
 const { LOG_REQUESTS } = require('../xtream/client.js');
-const { getAllVodStreams, getAllSeriesStreams, getSeriesInfo } = require('../xtream/data.js');
+const { getAllVodStreams, getAllSeriesStreams, getSeriesInfo, getVodInfo } = require('../xtream/data.js');
 const { IMDB_STREAMS, parseImdbId, getCinemetaMeta } = require('../imdb/cinemeta.js');
 const { findMatches, MAX_MOVIE_MATCHES, MAX_SERIES_MATCHES } = require('../imdb/match.js');
 const { getBaseUrl } = require('../http/request.js');
 const { withCacheHints } = require('../http/extras.js');
-const { logRouteError } = require('../http/errors.js');
+const { isProgrammingError, logRouteError } = require('../http/errors.js');
 
 const router = express.Router();
 
@@ -73,6 +73,25 @@ function playableStream(url, title, ext, bingeGroup) {
     };
 }
 
+// The movie's container (mkv, mp4, ...), which becomes the link's extension and
+// must be right: the provider serves /movie/.../123.mkv, not 123.mp4. The list
+// entry is read first because it costs nothing and real panels fill it in; only
+// when it is missing is get_vod_info asked (cached, as for the xTremio movie
+// route). If that fails too, mp4 is guessed — the same last resort as that route —
+// so a link is still offered rather than dropped.
+async function movieContainer(cfg, item) {
+    const listed = statedContainerExt(item.container_extension);
+    if (listed !== null) return listed;
+    try {
+        const info = await getVodInfo(cfg, String(item.stream_id));
+        return normalizeContainerExt(info?.movie_data?.container_extension);
+    } catch (e) {
+        if (isProgrammingError(e)) throw e;
+        console.warn(`[imdb-stream] get_vod_info failed for movie ${item.stream_id} (${e.message}); guessing mp4`);
+        return 'mp4';
+    }
+}
+
 async function sendMovieStreams(res, cfg, { imdbId }, proxyBase) {
     const [wanted, list] = await Promise.all([
         getCinemetaMeta('movie', imdbId),
@@ -81,11 +100,15 @@ async function sendMovieStreams(res, cfg, { imdbId }, proxyBase) {
     const matches = findMatches(list, wanted, { idField: 'stream_id', limit: MAX_MOVIE_MATCHES });
     if (LOG_REQUESTS) console.log(`[imdb-stream] ${imdbId}: ${matches.length} movie match(es)`);
 
-    // Not cached: the container comes from the list item, and the xTremio movie
-    // route does not cache a container it took from the list either.
+    // At most MAX_MOVIE_MATCHES lookups, and only for entries that name no
+    // container, so this stays bounded.
+    const exts = await Promise.all(matches.map(item => movieContainer(cfg, item)));
+
+    // Not cached: the container usually comes from the list item, and the xTremio
+    // movie route does not cache a container it took from the list either.
     return res.json({
-        streams: matches.map(item => {
-            const ext = normalizeContainerExt(item.container_extension);
+        streams: matches.map((item, i) => {
+            const ext = exts[i];
             return playableStream(
                 `${proxyBase}/movie/${item.stream_id}.${ext}`,
                 titleOf(item.name) || '▶ Play',

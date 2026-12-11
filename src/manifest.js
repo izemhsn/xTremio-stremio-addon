@@ -17,6 +17,25 @@ const ADDON_ID = 'org.xtremio.addon';
 // Read rather than restated, so a release cannot bump one and not the other.
 const ADDON_VERSION = require('../package.json').version;
 
+const ADDON_TYPES = ['Live TV', 'XT-Movies', 'XT-Series', 'series'];
+const ADDON_ID_PREFIXES = ['xtremio_live_', 'xtremio_movie_', 'xtremio_series_', 'xtremio_episode_'];
+
+// With Cinemeta streams on (src/routes/imdb-stream.js), `stream` also covers
+// Cinemeta's `tt` ids for movies and series. It is one entry holding everything
+// the plain 'stream' covered plus those, rather than a second `stream` entry: a
+// client that stops at the first entry with a matching name would never see the
+// second. The top-level types and idPrefixes stay xTremio's own, so `meta` is not
+// claimed for `tt` ids and Cinemeta keeps its detail pages. With the feature off,
+// this is the plain 'stream' it always was.
+function streamResource() {
+    if (!IMDB_STREAMS) return 'stream';
+    return {
+        name: 'stream',
+        types: [...ADDON_TYPES, 'movie'],
+        idPrefixes: [...ADDON_ID_PREFIXES, 'tt']
+    };
+}
+
 async function getManifest(cfg = null) {
     const catalogs = [];
 
@@ -93,20 +112,10 @@ async function getManifest(cfg = null) {
         version: ADDON_VERSION,
         name: 'xTremio',
         description: 'xTremio addon for Stremio',
-        resources: [
-            'catalog',
-            'meta',
-            'stream',
-            // Streams (only streams) for Cinemeta's movies and episodes; see
-            // src/routes/imdb-stream.js. An extra entry rather than a change to
-            // the ones above: Stremio uses any entry that matches, so xtremio_*
-            // ids match exactly as before, and `meta` is not claimed for `tt`
-            // ids, which keeps Cinemeta's own detail pages.
-            ...(IMDB_STREAMS ? [{ name: 'stream', types: ['movie', 'series'], idPrefixes: ['tt'] }] : [])
-        ],
-        types: ['Live TV', 'XT-Movies', 'XT-Series', 'series'],
+        resources: ['catalog', 'meta', streamResource()],
+        types: [...ADDON_TYPES],
         catalogs,
-        idPrefixes: ['xtremio_live_', 'xtremio_movie_', 'xtremio_series_', 'xtremio_episode_'],
+        idPrefixes: [...ADDON_ID_PREFIXES],
         // No `config` field. The Stremio spec defines it as an array of field
         // descriptors, and this addon used to emit `{ url }` — an object where a
         // client following the spec expects a list. Clients ignore it today, but

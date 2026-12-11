@@ -30,7 +30,10 @@ const VOD = [
     { stream_id: 12, name: 'FR - Inception - 2010', tmdb: '27205', container_extension: 'mp4' },
     { stream_id: 11, name: 'EN - Inception (2010)', tmdb: '27205', container_extension: 'mkv' },
     { stream_id: 13, name: 'Interstellar', tmdb: '157336', container_extension: 'mkv' },
-    { stream_id: 14, name: 'EN - Old Movie (1999)', container_extension: 'avi' }
+    { stream_id: 14, name: 'EN - Old Movie (1999)', container_extension: 'avi' },
+    // The list names no container for these two; get_vod_info does for 15 and fails for 16.
+    { stream_id: 15, name: 'No Container Listed', tmdb: '555' },
+    { stream_id: 16, name: 'No Container Anywhere', tmdb: '556' }
 ];
 
 const SERIES = [
@@ -48,6 +51,8 @@ const CINEMETA = {
     'movie/tt1375666': { meta: { name: 'Inception', year: '2010', moviedb_id: 27205 } },
     'movie/tt0000014': { meta: { name: 'Old Movie', year: '1999' } },
     'movie/tt9999999': { meta: { name: 'Nothing Here', year: '2020', moviedb_id: 1 } },
+    'movie/tt0000015': { meta: { name: 'No Container Listed', year: '2020', moviedb_id: 555 } },
+    'movie/tt0000016': { meta: { name: 'No Container Anywhere', year: '2020', moviedb_id: 556 } },
     'series/tt0903747': { meta: { name: 'Breaking Bad', year: '2008–2013', moviedb_id: 1396 } }
 };
 
@@ -71,7 +76,11 @@ function stub({ cinemetaStatus = 200 } = {}) {
         if (action === 'get_vod_streams') return reply(VOD);
         if (action === 'get_series') return reply(SERIES);
         if (action === 'get_series_info') return reply(SERIES_INFO[url.searchParams.get('series_id')] || {});
-        if (action === 'get_vod_info') return reply({ info: { name: 'Inception' }, movie_data: { stream_id: 11, container_extension: 'mkv' } });
+        if (action === 'get_vod_info') {
+            const vodId = url.searchParams.get('vod_id');
+            if (vodId === '16') return reply(null, 500);
+            return reply({ info: { name: 'Movie' }, movie_data: { stream_id: Number(vodId), container_extension: 'mkv' } });
+        }
         return reply([]);
     };
 }
@@ -103,13 +112,18 @@ async function get(path, token = CFG) {
     return { status: res.status, text, body: JSON.parse(text), cacheControl: res.headers.get('cache-control') };
 }
 
-test('the manifest adds a tt stream entry and leaves the existing fields as they were', async () => {
+test('the manifest has one stream entry, covering xtremio_* ids and tt ids', async () => {
     const { body } = await get('/manifest.json');
+    // One entry, not two: a client that takes the first `stream` entry it finds
+    // would otherwise never see the tt one.
     expect(body.resources).toEqual([
         'catalog',
         'meta',
-        'stream',
-        { name: 'stream', types: ['movie', 'series'], idPrefixes: ['tt'] }
+        {
+            name: 'stream',
+            types: ['Live TV', 'XT-Movies', 'XT-Series', 'series', 'movie'],
+            idPrefixes: ['xtremio_live_', 'xtremio_movie_', 'xtremio_series_', 'xtremio_episode_', 'tt']
+        }
     ]);
     // Unchanged, so meta is not claimed for tt ids and xtremio_* ids match as before.
     expect(body.types).toEqual(['Live TV', 'XT-Movies', 'XT-Series', 'series']);
@@ -159,6 +173,17 @@ test('a movie gets one proxied link per copy on the panel, found by TMDB id', as
     // Never the provider's address or the account password.
     expect(text).not.toContain('provider.test');
     expect(text).not.toContain(PASSWORD);
+});
+
+test('a movie whose list entry names no container takes it from get_vod_info', async () => {
+    const { body } = await get('/stream/movie/tt0000015.json');
+    expect(body.streams.map(s => s.url)).toEqual([`${base}/${CFG}/proxy/movie/15.mkv`]);
+});
+
+test('when get_vod_info fails too, the container is guessed as mp4 rather than dropping the link', async () => {
+    const { status, body } = await get('/stream/movie/tt0000016.json');
+    expect(status).toBe(200);
+    expect(body.streams.map(s => s.url)).toEqual([`${base}/${CFG}/proxy/movie/16.mp4`]);
 });
 
 test('a movie without a TMDB id on either side is matched by name and year', async () => {

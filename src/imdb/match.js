@@ -35,20 +35,27 @@ function normalizeTitle(value) {
         .trim();
 }
 
+// Leading tags like "EN - ", "|FR| ", "TOD - ", repeated in "AR - AR - ".
+// Only these two shapes — all caps, then a dash with a space before it, or a
+// piped code — because a short all-caps word before a colon or a hyphen is
+// usually part of the title: "TRON: Legacy", "CSI: Miami", "NCIS: Los Angeles".
+// Read as tags, those offered TRON: Legacy for a film called "Legacy".
+function stripLeadingTags(value) {
+    let s = titleOf(value);
+    let previous;
+    do {
+        previous = s;
+        s = s.replace(/^\s*(?:\|[A-Z0-9]{2,4}\||[A-Z]{2,4}\s+-)\s*/, '');
+    } while (s !== previous);
+    return s;
+}
+
 // Panels decorate names with language tags, years and quality labels. This
 // removes them, but the result is only *added* as a second key next to the plain
 // name (see panelTitleKeys): a real title that happens to look like a tag, such
 // as "Spider-Man", still matches through its plain form.
 function stripPanelDecorations(value) {
-    let s = titleOf(value);
-    // Leading upper-case tags like "EN - ", "|FR| ", "TOD - ", repeated in
-    // "AR - AR - ". Case-sensitive on purpose: real titles are rarely all caps.
-    let previous;
-    do {
-        previous = s;
-        s = s.replace(/^\s*(?:\|[A-Z0-9]{2,4}\||[A-Z]{2,4}\s*[-:|])\s*/, '');
-    } while (s !== previous);
-    return s
+    return stripLeadingTags(value)
         .replace(/\[[^\]]*\]|\([^)]*\)|\|[^|]*\|/g, ' ')          // [4K] (2010) (US) |EN|
         .replace(/_[A-Za-z]+$/, '')                               // _sub, _msub, _fr
         .replace(/\s*-\s*(?:19|20)\d{2}\s*$/, '')                 // " - 2010"
@@ -63,13 +70,22 @@ function panelTitleKeys(name) {
 }
 
 // The item's year, when it states one: a year field, a release date, or a year
-// written as "(2010)" or " - 2010" in the name. A bare number in the name is not
-// taken: in "Blade Runner 2049" it is part of the title.
+// written as "(2010)" or " - 2010" at the *end* of the name, once the leading tags,
+// [..] / |..| labels and a "_sub" suffix are off. Only at the end, because a title
+// can start with a number that looks like a year: read from the front, "FR - 1917
+// (2019)" was a 1917 film and "EN - 2001: A Space Odyssey" a 2001 one, and both
+// were then rejected by the year check. A bare number is never taken: in "Blade
+// Runner 2049" it is part of the title.
 function itemYear(item) {
     const fromField = parseYear(item?.year) ?? parseYear(item?.releaseDate) ?? parseYear(item?.release_date);
     if (fromField) return fromField;
-    const inName = /(?:\(|-\s*)((?:19|20)\d{2})\)?/.exec(titleOf(item?.name));
-    return inName ? Number(inName[1]) : null;
+    const tail = stripLeadingTags(item?.name)
+        .replace(/\[[^\]]*\]|\|[^|]*\|/g, ' ')
+        .trim()
+        .replace(/_[A-Za-z]+$/, '')
+        .trim();
+    const inName = /(?:\(((?:19|20)\d{2})\)|-\s*((?:19|20)\d{2}))$/.exec(tail);
+    return inName ? Number(inName[1] || inName[2]) : null;
 }
 
 // Remakes share names, so two known years must be close. One year of slack
@@ -143,6 +159,7 @@ module.exports = {
     MAX_SERIES_MATCHES,
     tmdbOf,
     normalizeTitle,
+    stripLeadingTags,
     stripPanelDecorations,
     panelTitleKeys,
     itemYear,
