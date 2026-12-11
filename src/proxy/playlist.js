@@ -194,36 +194,38 @@ function readTag(line) {
 // Each attribute as { name, start, end, quoted }, where start and end bound its
 // value in `line` without the quotes, so a rewrite replaces only the value and
 // every other byte stays as the provider wrote it. Lenient where real panels
-// are sloppy: spaces before a name (", URI="), an unquoted value, a quote that
-// is never closed (the value runs to the end of the line). Anything that is
-// not NAME=VALUE, such as EXTINF's duration, is skipped.
+// are sloppy, because an attribute it fails to see stays in the line as
+// written, credentials and all: a space separates attributes as well as a
+// comma ("METHOD=AES-128 URI=..."), a value may be unquoted, a quote may never
+// be closed (the value runs to the end of the line), and the next attribute
+// may follow a closing quote directly. Anything that is not NAME=VALUE, such as
+// EXTINF's duration, is skipped.
 function readAttributes(line, from) {
+    const isSeparator = (c) => c === ',' || c === ' ' || c === '\t';
     const attributes = [];
     let i = from;
     while (i < line.length) {
-        while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i++;
+        while (i < line.length && isSeparator(line[i])) i++;
         let nameEnd = i;
-        while (nameEnd < line.length && line[nameEnd] !== '=' && line[nameEnd] !== ',') nameEnd++;
+        while (nameEnd < line.length && line[nameEnd] !== '=' && !isSeparator(line[nameEnd])) nameEnd++;
         if (line[nameEnd] !== '=') {
-            i = nameEnd + 1;
+            i = nameEnd;
             continue;
         }
-        const name = line.slice(i, nameEnd).trim();
+        const name = line.slice(i, nameEnd);
         const quoted = line[nameEnd + 1] === '"';
         const start = nameEnd + (quoted ? 2 : 1);
         let end;
         if (quoted) {
             end = line.indexOf('"', start);
             if (end < 0) end = line.length;
+            i = end + 1;
         } else {
             end = start;
-            while (end < line.length && line[end] !== ',') end++;
+            while (end < line.length && !isSeparator(line[end])) end++;
+            i = end;
         }
         attributes.push({ name, start, end, quoted });
-        // On to the comma after the value; anything before it belongs to no attribute.
-        i = quoted ? end + 1 : end;
-        while (i < line.length && line[i] !== ',') i++;
-        i++;
     }
     return attributes;
 }

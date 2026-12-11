@@ -515,6 +515,20 @@ test('an optional link the mapper fails to sign refuses the playlist; only a for
     expect(await rewriteHlsPlaylist(playlist, 'http://cdn.test/p.m3u8', foreign)).toBe(playlist);
 });
 
+test('attributes separated by spaces, or run together after a quote, are still read one by one', async () => {
+    // A URI the tokenizer did not see as its own attribute stayed in the line
+    // as written, credentials and all.
+    const rewrite = (text) => rewriteHlsPlaylist(text, 'http://cdn.test/p.m3u8', proxied);
+    expect(await rewrite('#EXT-X-KEY:METHOD=AES-128 URI="http://cdn.test/k.bin"\n'))
+        .toBe('#EXT-X-KEY:METHOD=AES-128 URI="PROXY(http://cdn.test/k.bin)"\n');
+    expect(await rewrite('#EXT-X-KEY:METHOD=AES-128 URI=http://cdn.test/k.bin IV=0x1\n'))
+        .toBe('#EXT-X-KEY:METHOD=AES-128 URI="PROXY(http://cdn.test/k.bin)" IV=0x1\n');
+    // No separator after a quoted value, and a comma inside the next quoted one:
+    // skipping ahead to "the next comma" landed inside KEYFORMAT's value.
+    expect(await rewrite('#EXT-X-KEY:METHOD=AES-128,IV="0x1"KEYFORMAT="a,b",URI="http://cdn.test/k.bin"\n'))
+        .toBe('#EXT-X-KEY:METHOD=AES-128,IV="0x1"KEYFORMAT="a,b",URI="PROXY(http://cdn.test/k.bin)"\n');
+});
+
 test("a content-steering SERVER-URI on the provider's origin is proxied, a foreign one left", async () => {
     // Only URI and X-...-URI were links, so a steering server named by
     // EXT-X-CONTENT-STEERING reached the player with the credentials in it.
