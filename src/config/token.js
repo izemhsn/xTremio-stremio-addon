@@ -215,6 +215,18 @@ function noteCredentialedServerUrl() {
     );
 }
 
+// Also once per process, and never with the URL: one that does not parse may
+// still hold a password.
+let unparseableServerUrlNoted = false;
+function noteUnparseableServerUrl() {
+    if (unparseableServerUrlNoted) return;
+    unparseableServerUrlNoted = true;
+    console.warn(
+        '[config] refusing an install URL whose server URL does not parse; ' +
+        'that account needs to be configured again'
+    );
+}
+
 function decodeConfig(encoded) {
     if (!encoded) return null;
     if (typeof encoded !== 'string' || encoded.length > 4096) return null;
@@ -282,6 +294,15 @@ function decodeConfig(encoded) {
         // work anyway, so no route gets it.
         if (cfg && parseHttpUrl(cfg.serverUrl)?.hasCredentials) {
             noteCredentialedServerUrl();
+            return null;
+        }
+        // A server URL no request could use ("ftp://x", "evil.test://panel",
+        // "host:8080:8080"), from a token minted before /configure validated
+        // them. Without this, catalog calls went to whatever host normalizeUrl
+        // made of it while the proxy refused the same token; now every route
+        // agrees, because none gets it.
+        if (cfg && !parseHttpUrl(cfg.serverUrl)) {
+            noteUnparseableServerUrl();
             return null;
         }
         return cfg;

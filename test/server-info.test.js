@@ -264,8 +264,10 @@ test('a server_info naming the origin that connected costs no second request', a
 
 // --- a token that already holds a bad URL -----------------------------------
 
-test('the proxy answers 502 for a server URL that does not parse, and logs no password', async () => {
-    // Tokens minted before the validation above can still carry one.
+test('the proxy refuses a server URL that does not parse, and logs no password', async () => {
+    // Tokens minted before the validation above can still carry one. It used to
+    // reach the proxy route, which answered 502; decodeConfig now refuses such a
+    // token for every route, so it is a 401 like any token with no usable account.
     const token = encodeConfig({ serverUrl: 'http://line.example.com:8080:8080', username: 'alice', password: SECRET });
     let fetches = 0;
     global.fetch = async () => { fetches++; throw new Error('no upstream call expected'); };
@@ -277,7 +279,7 @@ test('the proxy answers 502 for a server URL that does not parse, and logs no pa
             res = await realFetch(`http://127.0.0.1:${server.address().port}/${token}/proxy/movie/1.mp4`);
             await res.text();
         });
-        expect(res.status).toBe(502);
+        expect(res.status).toBe(401);
         expect(fetches, 'nothing should have been fetched from a URL that does not parse').toBe(0);
         expect(logged, `the password reached the log:\n${logged}`).not.toContain(SECRET);
     } finally {

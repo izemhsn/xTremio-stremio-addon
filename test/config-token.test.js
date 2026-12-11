@@ -105,6 +105,33 @@ test('validateConfig drops unexpected fields', () => {
     expect(validateConfig(extra)).toStrictEqual(CFG);
 });
 
+test('a token whose server URL does not parse is refused, with no password logged', () => {
+    // Minted before /configure validated server URLs. With no ALLOWED_PANEL_HOSTS
+    // it still decoded: catalog calls went to whatever host normalizeUrl made of
+    // it ("evil.test://..." became host evil.test) while the proxy refused the
+    // same token. Now no route gets it.
+    const logged = [];
+    const previous = console.warn;
+    console.warn = (...args) => logged.push(args.join(' '));
+    try {
+        for (const serverUrl of ['evil.test://panel.allowed.test', 'ftp://panel.test', 'http://line.example.com:8080:8080']) {
+            const token = encodeConfig({ serverUrl, username: 'user', password: 'pw-must-not-leak' });
+            expect(decodeConfig(token), serverUrl).toBeNull();
+        }
+    } finally {
+        console.warn = previous;
+    }
+    expect(logged.join('\n'), 'the refusal is said').toMatch(/does not parse/);
+    expect(logged.join('\n'), 'but not with the password').not.toMatch(/pw-must-not-leak/);
+});
+
+test('a server URL typed without a scheme still decodes', () => {
+    // The refusal above is for URLs no request could use, not for the
+    // shorthand /configure accepts and normalizes.
+    const cfg = { serverUrl: 'panel.test:8080', username: 'user', password: 'pass' };
+    expect(decodeConfig(encodeConfig(cfg))).toStrictEqual(cfg);
+});
+
 test('encodeConfig refuses an invalid config', () => {
     expect(() => encodeConfig({ serverUrl: 'x' })).toThrow(/Invalid config/);
 });

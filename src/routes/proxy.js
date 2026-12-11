@@ -40,10 +40,10 @@ router.all('/:config/proxy/:kind/:file', async (req, res) => {
     const [, streamId, ext] = match;
     if (!isNumericId(streamId)) return res.status(400).end('bad stream id');
 
-    // The provider's URL for this file. A token minted before server URLs were
-    // validated can hold one that does not parse. Building a URL from it would
-    // throw a TypeError carrying this URL, username and password included, so it
-    // is answered here rather than thrown to the error handler, which logs it.
+    // The provider's URL for this file. decodeConfig already refuses a token
+    // whose server URL does not parse; this stays as a backstop, because
+    // building a URL from one would throw a TypeError carrying this URL,
+    // username and password included, to the error handler, which logs it.
     const panel = parseHttpUrl(cfg.serverUrl);
     if (!panel) {
         console.warn('[proxy] the configured server URL does not parse; the account needs reconfiguring');
