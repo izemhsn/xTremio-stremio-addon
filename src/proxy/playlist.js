@@ -274,6 +274,12 @@ function isCompleteTag(tag, line) {
 // How many links a rewrite maps between yields to the event loop.
 const REWRITE_YIELD_EVERY = 256;
 
+// What a mapper returns for an optional link it will not proxy and that may
+// stay in the playlist as it is: one on a foreign host, such as an ad server.
+// Distinct from null, which refuses the playlist: an optional link on the
+// provider's own origin that cannot be signed must never be left in.
+const LEAVE_AS_IS = Symbol('leave the link as it is');
+
 // `toProxyUrl` maps one absolute upstream URL to a URL on this server.
 // Anything that will not resolve, or is not http(s), is left untouched rather
 // than dropped: a malformed line is the provider's business, and removing it
@@ -319,7 +325,11 @@ async function rewriteHlsPlaylist(text, baseUrl, toProxyUrl, { deadline = null }
             longLived: playlist || complete,
             optional
         });
-        if (mapped || optional) return mapped;
+        // Only the mapper can say a link may stay as it is (a foreign host named
+        // by an optional link). A null for an optional link means it could not
+        // be signed, and on the provider's own origin it carries the credentials.
+        if (mapped === LEAVE_AS_IS) return null;
+        if (mapped) return mapped;
         // The mapper refused this target. Leaving the line would hand the player
         // the provider's credential-bearing URL, and dropping it is unsafe (a
         // dropped EXT-X-KEY URI makes encrypted segments look plaintext), so the
@@ -407,6 +417,7 @@ async function rewriteHlsPlaylist(text, baseUrl, toProxyUrl, { deadline = null }
 
 module.exports = {
     HLS_SIGNATURE_TTL_MS,
+    LEAVE_AS_IS,
     HLS_SNIFF_BYTES,
     HLS_BODY_PREFIX,
     MAX_PLAYLIST_BYTES,

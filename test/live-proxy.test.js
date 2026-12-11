@@ -27,7 +27,9 @@ const {
     decodeHlsTarget,
     signHlsTarget,
     hlsPrefixVerdict,
-    HLS_SIGNATURE_TTL_MS
+    HLS_SIGNATURE_TTL_MS,
+    LEAVE_AS_IS,
+    makeHlsProxyMapper
 } = require('./support/internals.js');
 
 const realFetch = global.fetch;
@@ -498,6 +500,25 @@ test('a tag line is read as an attribute list, so every spelling of a link is fo
     expect(await rewrite(iptv)).toBe(iptv);
     expect(await rewrite('#EXT-X-SESSION-DATA:DATA-ID="x",XURI="http://cdn.test/a"\n'))
         .toBe('#EXT-X-SESSION-DATA:DATA-ID="x",XURI="http://cdn.test/a"\n');
+});
+
+test('an optional link the mapper fails to sign refuses the playlist; only a foreign one is left as it is', async () => {
+    // "Optional" means an ad server's link may stay unproxied. A link on the
+    // provider's own origin that could not be signed (a DNS blip, the origin cap)
+    // carries the account's credentials, and used to be left in the playlist too.
+    const playlist = '#EXT-X-DATERANGE:ID="ad",X-ASSET-URI="http://cdn.test/user/pass/ad.m3u8"\n';
+    const failsToSign = async () => null;
+    await expect(rewriteHlsPlaylist(playlist, 'http://cdn.test/p.m3u8', failsToSign))
+        .rejects.toMatchObject({ code: 'PLAYLIST_TARGET_REFUSED' });
+
+    const foreign = async () => LEAVE_AS_IS;
+    expect(await rewriteHlsPlaylist(playlist, 'http://cdn.test/p.m3u8', foreign)).toBe(playlist);
+});
+
+test('the production mapper leaves only a foreign optional link as it is', async () => {
+    const mapper = makeHlsProxyMapper('http://addon.test', 'tok', new Set(['http://cdn.test']));
+    expect(await mapper('https://ads.example.net/b.m3u8', true, { optional: true })).toBe(LEAVE_AS_IS);
+    expect(await mapper('https://ads.example.net/b.m3u8', true, { optional: false }), 'a real URI is refused').toBeNull();
 });
 
 test('a URI attribute after a comma and a space is still rewritten', async () => {

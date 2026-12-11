@@ -34,7 +34,8 @@ const {
     HLS_SNIFF_BYTES,
     encodeHlsTarget,
     looksLikePlaylist,
-    rewriteHlsPlaylist
+    rewriteHlsPlaylist,
+    LEAVE_AS_IS
 } = require('./playlist.js');
 
 // Browser-like UA — many Xtream CDNs reject or shortchange non-browser UAs.
@@ -583,8 +584,10 @@ function makeHlsProxyMapper(base, configToken, allowedOrigins) {
     const seen = new Set();
     let warned = false;
     let refusedOrigin = false;
-    // `optional` marks a link the playlist can keep unproxied (an ad server named
-    // by X-ASSET-URI): refusing it refuses nothing, so it is not logged as if it did.
+    // `optional` marks a link the playlist may keep unproxied, but only on a
+    // foreign host (an ad server named by X-ASSET-URI): that one gets LEAVE_AS_IS,
+    // and is not logged as a refusal. Anything else that cannot be signed, an
+    // optional link on an allowed origin included, is null and refuses the playlist.
     return async (absolute, playlist = false, { longLived = false, optional = false } = {}) => {
         let url;
         try {
@@ -598,7 +601,8 @@ function makeHlsProxyMapper(base, configToken, allowedOrigins) {
         // assertSafeOutboundUrl alone would admit every public host.
         if (!(allowedOrigins && allowedOrigins.has(origin))
             && !HLS_TARGET_ALLOWED_HOSTS.has(url.hostname.toLowerCase())) {
-            if (!refusedOrigin && !optional) {
+            if (optional) return LEAVE_AS_IS;
+            if (!refusedOrigin) {
                 refusedOrigin = true;
                 console.warn(
                     `[proxy] playlist names ${origin}, which is neither the account's panel nor the ` +
