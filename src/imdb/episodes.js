@@ -33,6 +33,11 @@ const SPLIT_RUNTIME_RATIO = 0.6;
 // episode twice (two files of the same episode, numbered right).
 const SPLIT_COUNT_RATIO = 1.5;
 
+// ...and at least this many more, so a season still airing (the panel a few
+// episodes ahead of Cinemeta) is not taken for parts. A 6-episode season cut in
+// two (12) is still caught.
+const SPLIT_MIN_EXTRA_EPISODES = 5;
+
 // Cinemeta's `runtime` for a series is the length of one episode: "133 min",
 // sometimes "2h 13min". Anything else is unknown (null).
 function parseRuntimeMinutes(value) {
@@ -76,7 +81,13 @@ function episodeMinutes(episode) {
 // Whether these episodes are parts of the show's episodes rather than whole
 // ones. The median length is used, so one short episode (a recap, a trailer)
 // does not condemn a whole copy.
-function looksSplit(episodes, runtimeMinutes) {
+//
+// For some mini-series Cinemeta's runtime is the whole run ("5h 30min" for five
+// one-hour episodes), not one episode. A runtime that half the show's episodes
+// at this copy's length already add up to is such a total, and is not used.
+// `showEpisodeCount` is Cinemeta's episode count for the whole show; without it
+// the runtime is taken as one episode's.
+function looksSplit(episodes, runtimeMinutes, showEpisodeCount) {
     if (!runtimeMinutes) return false;
     const lengths = episodes
         .map(episodeMinutes)
@@ -84,6 +95,7 @@ function looksSplit(episodes, runtimeMinutes) {
         .sort((a, b) => a - b);
     if (lengths.length === 0) return false;
     const median = lengths[Math.floor(lengths.length / 2)];
+    if (showEpisodeCount && runtimeMinutes >= median * showEpisodeCount / 2) return false;
     return median < runtimeMinutes * SPLIT_RUNTIME_RATIO;
 }
 
@@ -99,10 +111,14 @@ function distinctEpisodeCount(episodes) {
 }
 
 // Whether a season holds far more episodes than Cinemeta's same season: parts.
-// Unknown (no Cinemeta count) is not parts.
+// Unknown (no Cinemeta count) is not parts. Cinemeta lists only aired episodes
+// and its answer is cached, so a season still airing can be a few episodes
+// ahead on the panel (2 against 1 is double): a handful of extra episodes is
+// never enough on its own.
 function hasTooManyEpisodes(episodes, cinemetaCount) {
     if (!cinemetaCount) return false;
-    return distinctEpisodeCount(episodes) > cinemetaCount * SPLIT_COUNT_RATIO;
+    const count = distinctEpisodeCount(episodes);
+    return count > cinemetaCount * SPLIT_COUNT_RATIO && count - cinemetaCount >= SPLIT_MIN_EXTRA_EPISODES;
 }
 
 // Cinemeta's S<season>E<episode> counted from the first episode of season 1:
@@ -119,11 +135,12 @@ function runningEpisodeNumber(seasonCounts, season, episode) {
 }
 
 // The copy's seasons as [{ season, episodes }], from get_series_info's
-// `episodes` object. Panels key seasons as strings ("1"), some pad them ("01"),
-// so the season is read as a number.
+// `episodes`. Panels key seasons as strings ("1"), some pad them ("01"), so the
+// season is read as a number. PHP panels send seasons 0, 1, 2... as a list
+// rather than an object; its index is then the season, read the same way.
 function copySeasons(info) {
     const episodes = info?.episodes;
-    if (!episodes || typeof episodes !== 'object' || Array.isArray(episodes)) return [];
+    if (!episodes || typeof episodes !== 'object') return [];
     return Object.keys(episodes)
         .filter(key => Array.isArray(episodes[key]))
         .map(key => ({ season: Number(key), episodes: episodes[key] }));
@@ -145,12 +162,14 @@ function findEpisode(info, show, season, episode) {
     const total = Object.values(show?.seasonCounts || {}).reduce((sum, count) => sum + count, 0);
     // A copy with season 1 only may hold the whole show in it ("Kuruluş Osman":
     // 85 episodes as season 1), so it is measured against the whole show.
-    const onlySeasonOne = seasons.length === 1 && seasons[0].season === 1;
+    // A specials season (0) beside it does not make it a multi-season copy.
+    const regular = seasons.filter(s => Number.isInteger(s.season) && s.season >= 1);
+    const onlySeasonOne = regular.length === 1 && regular[0].season === 1;
 
     // The copy has this season: read it as is, as before, unless it is parts.
     if (own) {
         const expected = onlySeasonOne ? total : show?.seasonCounts?.[season];
-        if (looksSplit(own.episodes, show?.runtimeMinutes) || hasTooManyEpisodes(own.episodes, expected)) {
+        if (looksSplit(own.episodes, show?.runtimeMinutes, total) || hasTooManyEpisodes(own.episodes, expected)) {
             return { episode: null, why: `season ${season} is cut into parts` };
         }
         return { episode: episodeNumbered(own.episodes, episode), why: null };
@@ -158,8 +177,8 @@ function findEpisode(info, show, season, episode) {
 
     // No such season. Renumber only a copy whose one season is season 1.
     if (season <= 1 || !onlySeasonOne) return { episode: null, why: null };
-    const all = seasons[0].episodes;
-    if (looksSplit(all, show?.runtimeMinutes)) {
+    const all = regular[0].episodes;
+    if (looksSplit(all, show?.runtimeMinutes, total)) {
         return { episode: null, why: 'its episodes are cut into parts' };
     }
     // More episodes than the whole show has: they are not the show's episodes
@@ -173,6 +192,7 @@ function findEpisode(info, show, season, episode) {
 module.exports = {
     SPLIT_RUNTIME_RATIO,
     SPLIT_COUNT_RATIO,
+    SPLIT_MIN_EXTRA_EPISODES,
     parseRuntimeMinutes,
     countSeasonEpisodes,
     episodeMinutes,

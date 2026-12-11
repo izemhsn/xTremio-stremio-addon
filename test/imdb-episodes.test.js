@@ -211,6 +211,47 @@ describe('findEpisode', () => {
         expect(findEpisode(info, SHOW, 1, 1).episode).toBeNull();
     });
 
+    // Review finding: Cinemeta's runtime for some mini-series is the whole run.
+    test('a mini-series whose Cinemeta runtime is the whole show is not cut into parts', () => {
+        // Five one-hour episodes; Cinemeta says "5h 30min" for the series.
+        const show = { seasonCounts: { 1: 5 }, runtimeMinutes: 330 };
+        const info = { episodes: { 1: episodes(5, 60, 100) } };
+        expect(findEpisode(info, show, 1, 3).episode.id).toBe('102');
+    });
+
+    // Review finding: Cinemeta lists only aired episodes, and its answer is cached.
+    test('a season still airing, a few episodes ahead of Cinemeta, is not cut into parts', () => {
+        const show = { seasonCounts: { 1: 10, 2: 1 }, runtimeMinutes: 45 };
+        const info = { episodes: { 1: episodes(10, 45, 100), 2: episodes(4, 45, 200) } };
+        expect(findEpisode(info, show, 2, 1).episode.id).toBe('200');
+    });
+
+    test('a short season cut in two is still cut into parts', () => {
+        const show = { seasonCounts: { 1: 6, 2: 6 }, runtimeMinutes: null };
+        const parts = episodes(12, 30, 100).map(e => ({ ...e, info: {} }));
+        const info = { episodes: { 1: parts, 2: episodes(6, 60, 200) } };
+        expect(findEpisode(info, show, 1, 2).episode).toBeNull();
+    });
+
+    // Review finding: PHP panels send seasons 0, 1, 2... as a list, not an object.
+    test('episodes sent as a list are read by index, as before', () => {
+        const info = { episodes: [[{ id: '900', episode_num: 1 }], episodes(31, 150, 100)] };
+        expect(findEpisode(info, SHOW, 1, 2).episode.id).toBe('101');
+    });
+
+    // Review finding: a specials season made a whole-show copy look multi-season.
+    test('a specials season does not stop a whole-show copy from being read as one', () => {
+        const show = { seasonCounts: { 1: 27, 2: 37, 3: 34, 4: 32, 5: 34, 6: 30 }, runtimeMinutes: 133 };
+        const specials = [{ id: '900', episode_num: 1 }, { id: '901', episode_num: 2 }];
+        for (const info of [
+            { episodes: { 0: specials, 1: episodes(85, 120, 100) } },
+            { episodes: [specials, episodes(85, 120, 100)] }
+        ]) {
+            expect(findEpisode(info, show, 1, 5).episode.id).toBe('104');
+            expect(findEpisode(info, show, 2, 1).episode.episode_num).toBe(28);
+        }
+    });
+
     test('a panel answer without episodes gives nothing', () => {
         expect(findEpisode(null, SHOW, 1, 1).episode).toBeNull();
         expect(findEpisode({ episodes: [] }, SHOW, 1, 1).episode).toBeNull();

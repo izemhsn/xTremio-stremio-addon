@@ -65,6 +65,17 @@ test('a failure for one title does not block another', async () => {
     expect(calls).toBe(2);
 });
 
+test('a series answer is kept for six hours, since its season lengths grow while it airs', async () => {
+    const SIX_HOURS = 6 * 60 * 60 * 1000;
+    await getCinemetaMeta('series', 'tt0903747');
+    now += SIX_HOURS - 1;
+    await getCinemetaMeta('series', 'tt0903747');
+    expect(calls).toBe(1);
+    now += 2;
+    await getCinemetaMeta('series', 'tt0903747');
+    expect(calls).toBe(2);
+});
+
 test('a good answer is still kept for a day', async () => {
     await getCinemetaMeta('movie', 'tt1375666');
     now += DAY - 1;

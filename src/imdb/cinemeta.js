@@ -45,8 +45,12 @@ const CINEMETA_URL = readCinemetaUrl(process.env.CINEMETA_URL);
 const CINEMETA_MAX_BYTES = 4 * 1024 * 1024;
 const CINEMETA_TIMEOUT_MS = 8000;
 
-// Titles do not change names or TMDB ids, so a day is safe; the entries are a
-// few dozen bytes each, so many fit.
+// Titles do not change names or TMDB ids, so a day is safe for a movie; the
+// entries are small (a series adds one number per season), so many fit.
+//
+// A series answer is kept six hours only: its season lengths grow while it
+// airs, and they decide which episode a one-season copy is read at and whether
+// a season looks cut into parts (src/imdb/episodes.js).
 //
 // A failure is kept too, but only for CACHE_FAILURE_TTL (a minute), as a
 // `{ failed, error }` entry. Without it, every movie or episode opened during a
@@ -54,10 +58,15 @@ const CINEMETA_TIMEOUT_MS = 8000;
 // for was asked again on every open. A minute is short enough that a recovered
 // Cinemeta is used again almost at once.
 const CINEMETA_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const CINEMETA_SERIES_TTL_MS = 6 * 60 * 60 * 1000;
+function cinemetaTtl(entry) {
+    if (entry.failed) return CACHE_FAILURE_TTL;
+    return entry.seasonCounts ? CINEMETA_SERIES_TTL_MS : CINEMETA_CACHE_TTL_MS;
+}
 const cinemetaCache = createKeyedCache({
     maxEntries: 5000,
     ttl: CINEMETA_CACHE_TTL_MS,
-    ttlFor: entry => (entry.failed ? CACHE_FAILURE_TTL : CINEMETA_CACHE_TTL_MS),
+    ttlFor: cinemetaTtl,
     ledger: CACHE_BUDGET
 });
 
