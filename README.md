@@ -61,8 +61,9 @@ Other useful commands:
 
 | Command | What it does |
 |---|---|
+| `npm run start:env` | Starts the addon with the settings from your `.env` file (so install links keep working) |
 | `npm run dev` | Starts the addon and restarts it every time you save a file |
-| `npm run dev:env` | The same, with the settings from your `.env` file (so install links keep working) |
+| `npm run dev:env` | The same as `npm run dev`, with the settings from your `.env` file |
 | `npm test` | Runs the tests once |
 | `npm run test:watch` | Runs the tests again every time you save a file |
 
@@ -74,7 +75,7 @@ Other useful commands:
 > 2. Start the addon with this command instead of `npm start`:
 >
 >    ```bash
->    node --env-file=.env index.js
+>    npm run start:env
 >    ```
 
 ### Option 2: Docker
