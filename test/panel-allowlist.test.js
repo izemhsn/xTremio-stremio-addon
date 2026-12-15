@@ -144,6 +144,41 @@ test('/configure refuses an unlisted panel without making any request to it', as
     expect(html, 'and the reply does not list the hosts that are allowed').not.toMatch(/panel\.allowed\.test/);
 });
 
+test('/configure checks the host it will contact, not a scheme-shaped prefix', async () => {
+    // "evil.test://panel.allowed.test" read as a URL has the scheme "evil.test"
+    // and the host panel.allowed.test, so the check passed. But the URL actually
+    // fetched gets http:// in front (normalizeUrl), which makes evil.test the host,
+    // so the credential check went to a host that is not on the list.
+    const sneaky = 'evil.test://panel.allowed.test';
+    expect(panelHostAllowed(sneaky), 'the check agrees with the fetch').toBeFalsy();
+
+    global.fetch = panelAnswering(ACTIVE);
+    const html = await postConfigure(sneaky);
+    expect(upstreamCalls, 'evil.test was never contacted').toBe(0);
+    expect(html).toMatch(/only accepts accounts from specific providers/);
+});
+
+test('a refused /configure attempt never logs the password in the server URL', async () => {
+    // When the host could not be read from the URL, the log line fell back to the
+    // raw input, so "ftp://alice:s3cret@panel.test" was written out whole.
+    for (const serverUrl of ['ftp://alice:s3cret@panel.test', 'http://alice:s3cret@bad host']) {
+        const logged = [];
+        const previous = console.warn;
+        console.warn = (...args) => logged.push(args.join(' '));
+        let html;
+        try {
+            html = await postConfigure(serverUrl);
+        } finally {
+            console.warn = previous;
+        }
+
+        expect(html, serverUrl).toMatch(/only accepts accounts from specific providers/);
+        expect(logged.join('\n'), `${serverUrl}: the refusal is still logged`).toMatch(/not in ALLOWED_PANEL_HOSTS/);
+        expect(logged.join('\n'), `${serverUrl}: but not its password`).not.toMatch(/s3cret/);
+    }
+    expect(upstreamCalls, 'neither host was contacted').toBe(0);
+});
+
 test('/configure still mints an install URL for a listed panel', async () => {
     global.fetch = panelAnswering(ACTIVE);
     const html = await postConfigure('http://panel.allowed.test:8080');

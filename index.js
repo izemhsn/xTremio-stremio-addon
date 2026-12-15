@@ -20,7 +20,10 @@ warnOnUndiciMismatch();
 // Periodically drops expired cache entries.
 startCacheSweeper();
 
-const server = applyServerTimeouts(app.listen(PORT, HOST, () => {
+const server = applyServerTimeouts(app.listen(PORT, HOST, (err) => {
+    // Express 5 also calls this with a listen error (port in use, say). The
+    // 'error' handler below reports it and exits; this must not claim success.
+    if (err) return;
     console.log(`Addon running at http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
     console.log(`Configure: http://localhost:${PORT}/configure`);
 }));

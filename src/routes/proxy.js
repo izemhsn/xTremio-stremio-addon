@@ -9,7 +9,7 @@
 const express = require('express');
 
 const { decodeConfig } = require('../config/token.js');
-const { isNumericId, normalizeUrl } = require('../helpers.js');
+const { isNumericId, parseHttpUrl } = require('../helpers.js');
 const { decodeHlsTarget, looksLikePlaylist, hlsTargetExt } = require('../proxy/playlist.js');
 const {
     relayUpstream,
@@ -40,22 +40,19 @@ router.all('/:config/proxy/:kind/:file', async (req, res) => {
     const [, streamId, ext] = match;
     if (!isNumericId(streamId)) return res.status(400).end('bad stream id');
 
-    // The provider's URL for this file. A token minted before server URLs were
-    // validated can hold one that does not parse. The resulting TypeError would
-    // carry this URL — username and password included — so it is answered here
-    // rather than thrown to the error handler, which logs it.
-    let serverUrl;
-    let upstreamUrl;
-    try {
-        serverUrl = normalizeUrl(cfg.serverUrl);
-        upstreamUrl = new URL(
-            `/${kind}/${encodeURIComponent(cfg.username)}/${encodeURIComponent(cfg.password)}/${streamId}.${ext}`,
-            serverUrl
-        ).toString();
-    } catch {
+    // The provider's URL for this file. decodeConfig already refuses a token
+    // whose server URL does not parse; this stays as a backstop, because
+    // building a URL from one would throw a TypeError carrying this URL,
+    // username and password included, to the error handler, which logs it.
+    const panel = parseHttpUrl(cfg.serverUrl);
+    if (!panel) {
         console.warn('[proxy] the configured server URL does not parse; the account needs reconfiguring');
         return res.status(502).end('bad upstream');
     }
+    const upstreamUrl = new URL(
+        `/${kind}/${encodeURIComponent(cfg.username)}/${encodeURIComponent(cfg.password)}/${streamId}.${ext}`,
+        panel.url
+    ).toString();
 
     // Taken only once the request is known to be valid, so a malformed one is
     // answered as such rather than refused because the account is at its cap.
@@ -67,6 +64,7 @@ router.all('/:config/proxy/:kind/:file', async (req, res) => {
         upstreamUrl,
         label: `${kind}/${streamId}.${ext}`,
         ext,
+        password: cfg.password,
         // If the response is an HLS playlist, its URIs are rewritten to point
         // back at /proxy/hls on this server.
         rewriteFor: (finalUrl, contentType) => {
@@ -74,7 +72,7 @@ router.all('/:config/proxy/:kind/:file', async (req, res) => {
             return makeHlsProxyMapper(
                 base,
                 req.params.config,
-                hlsTargetOrigins(serverUrl, upstreamUrl, finalUrl)
+                hlsTargetOrigins(panel.url, upstreamUrl, finalUrl)
             );
         }
     });
@@ -113,6 +111,7 @@ router.all('/:config/proxy/hls', async (req, res) => {
         upstreamUrl,
         label: 'hls sub-resource',
         ext,
+        password: cfg.password,
         rewriteFor: (finalUrl, contentType) => {
             if (!looksLikePlaylist(ext, contentType)) return null;
             // `upstreamUrl` is included as well as `finalUrl` because a variant

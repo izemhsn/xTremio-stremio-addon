@@ -46,6 +46,14 @@ const MAX_PARSED_TO_BODY_RATIO = 2;
 // an entry lives exactly as long as the value does.
 const parsedSizeEstimates = new WeakMap();
 
+// Stops pulling a body off the socket before the caller throws its own error.
+async function stopReading(reader) {
+    await reader.cancel().catch(() => {
+        // The error the caller throws next explains the failure; a failed
+        // cancel adds nothing to it.
+    });
+}
+
 // `onChunk` is called once per chunk read, which is how xtremioGet's idle deadline
 // knows the download is still moving.
 async function readJsonCapped(res, label, maxBytes = MAX_UPSTREAM_BYTES, { onChunk = null } = {}) {
@@ -78,14 +86,14 @@ async function readJsonCapped(res, label, maxBytes = MAX_UPSTREAM_BYTES, { onChu
         total += value.byteLength;
         if (total > maxBytes) {
             // Stop pulling from the socket rather than finishing the download.
-            await reader.cancel().catch(() => {});
+            await stopReading(reader);
             throw new Error(`${label} response exceeded ${maxBytes} bytes`);
         }
         // Checked per chunk, like the byte cap, so a hostile body is refused before
         // the rest of it arrives rather than after JSON.parse has inflated it.
         for (let i = 0; i < value.length; i++) structural += PARSED_WEIGHT[value[i]];
         if (structural + total / 2 > maxParsedBytes) {
-            await reader.cancel().catch(() => {});
+            await stopReading(reader);
             throw new Error(
                 `${label} response is shaped to parse to more than ${Math.round(maxParsedBytes / 1048576)} MB ` +
                 `after ${total} bytes; refusing it before parsing`
@@ -170,7 +178,7 @@ async function readTextCapped(body, maxBytes) {
         if (done) break;
         total += value.byteLength;
         if (total > maxBytes) {
-            await reader.cancel().catch(() => {});
+            await stopReading(reader);
             throw new Error(`playlist exceeded ${maxBytes} bytes`);
         }
         chunks.push(value);

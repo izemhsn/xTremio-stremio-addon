@@ -104,6 +104,40 @@ test('a failing refresh falls back to stale categories instead of emptying them'
     expect(stale.ttl, 'should retry soon after serving stale').toBe(CACHE_FAILURE_TTL);
 });
 
+test('stale categories stop being served a day after they were fetched, however often the refresh fails', async () => {
+    // Each failed refresh used to write the old arrays back with a fresh
+    // timestamp, so the 24-hour limit kept moving and a provider that was gone
+    // for good kept its last genre list in the manifest forever.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+        const cfg = cfgFor('gone-for-good');
+        stubFetch(false);
+        await getCategories(cfg);
+
+        // The provider goes away; requests keep coming every 10 minutes.
+        stubFetch(true);
+        const servedAfter = async (hours) => {
+            let entry;
+            while (Date.now() < start + hours * 3600 * 1000) {
+                vi.setSystemTime(Date.now() + 10 * 60 * 1000);
+                entry = await getCategories(cfg);
+            }
+            return entry;
+        };
+        const start = Date.now();
+
+        const at23h = await servedAfter(23);
+        expect(at23h.live, 'still served inside the day').toStrictEqual(CATS.get_live_categories);
+
+        const at25h = await servedAfter(25);
+        expect(at25h.live, 'no longer served after the day').toStrictEqual([]);
+        expect(at25h.movies).toStrictEqual([]);
+        expect(at25h.series).toStrictEqual([]);
+    } finally {
+        vi.useRealTimers();
+    }
+});
+
 test('a partial failure also gets the short TTL', async () => {
     const cfg = cfgFor('partial-failure');
     stubFetch(new Set(['get_vod_categories']));

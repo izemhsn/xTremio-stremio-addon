@@ -16,7 +16,7 @@
 // applying backpressure alone.
 const { Readable } = require('node:stream');
 
-const { normalizeUrl } = require('../helpers.js');
+const { parseHttpUrl } = require('../helpers.js');
 const { BoundedMap } = require('../cache/bounded-map.js');
 const { registerSweepable, accountCacheKey } = require('../cache/layers.js');
 const { parseHostList } = require('../config/panel-allowlist.js');
@@ -34,7 +34,8 @@ const {
     HLS_SNIFF_BYTES,
     encodeHlsTarget,
     looksLikePlaylist,
-    rewriteHlsPlaylist
+    rewriteHlsPlaylist,
+    LEAVE_AS_IS
 } = require('./playlist.js');
 
 // Browser-like UA — many Xtream CDNs reject or shortchange non-browser UAs.
@@ -98,14 +99,53 @@ const RANGE_UNIT = /^(?:bytes|none)$/i;
 
 // Every HLS playlist starts with this tag, on the first line.
 const HLS_BODY_TAG = '#EXTM3U';
+const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf]);
 
 // Whether what has arrived so far begins that tag, cannot, or is still only the
 // start of it. `more` is what makes the sniff below safe on a live stream: a body
 // is ruled out at the first byte that could not belong to the tag.
 function hlsPrefixVerdict(text) {
     const rest = text.replace(/^\uFEFF?\s*/, '');
-    if (rest.startsWith(HLS_BODY_TAG)) return 'playlist';
+    // The same rule the buffered playlist check uses, so the two cannot drift.
+    if (HLS_BODY_PREFIX.test(text)) return 'playlist';
     return HLS_BODY_TAG.startsWith(rest) ? 'more' : 'other';
+}
+
+// The same question for a 206 that starts after byte 0, where #EXTM3U is not in
+// the body: does it look like the middle of a playlist? A byte that cannot
+// appear in a playlist's text (a control character) rules that out at once,
+// which video data does within its first few bytes, so seeking stays immediate.
+// Text that contains "#EXT" (the start of every playlist tag) or "://" (a URL,
+// which a short range from inside one long segment line may be all of) is
+// treated as a playlist and refused. Text with neither, such as a subtitle
+// block inside a video, is relayed. A subtitle that itself names a URL would be
+// refused on a seek starting right there: rare, and the player retries.
+//
+// Shape alone cannot catch a short range from a playlist whose segment URIs
+// are relative ("user/pass/123/456.ts"): it looks just like subtitle text. So
+// `secrets` (the account's password, raw and URL-encoded) are looked for too,
+// and text holding one is refused, whatever its shape.
+//
+// The control-byte test comes first, so the password is only looked for in what
+// could be playlist text. Looked for in binary, a 1-2 character password turned up
+// by chance in compressed video, and a seek in a movie now and then got a 502. A
+// playlist never holds a control byte, so this lets no playlist range through.
+const HLS_MID_SNIFF_BYTES = 1024;
+const NOT_PLAYLIST_TEXT = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
+
+function hlsMiddleVerdict(bytes, secrets = []) {
+    const text = bytes.toString('latin1');
+    if (NOT_PLAYLIST_TEXT.test(text)) return 'other';
+    if (secrets.some(secret => secret && bytes.includes(secret))) return 'playlist';
+    if (text.includes('#EXT') || text.includes('://')) return 'playlist';
+    return bytes.length >= HLS_MID_SNIFF_BYTES ? 'other' : 'more';
+}
+
+// Where a 206 starts, from its Content-Range ("bytes 8-99/100"), or 0 when it
+// does not say.
+function rangeStart(contentRange) {
+    const match = /^bytes\s+(\d+)-/i.exec(String(contentRange || ''));
+    return match ? Number(match[1]) : 0;
 }
 
 // Reads only as far as it takes to know whether a body starts with #EXTM3U, and
@@ -115,12 +155,25 @@ function hlsPrefixVerdict(text) {
 // pauses — a legitimately idle stream this route must never break — is decided
 // immediately; and it never waits past `maxBytes`, so a body of nothing but the
 // whitespace the tag tolerates cannot hold it open either.
-function sniffPlaylistStart(stream, maxBytes = HLS_SNIFF_BYTES) {
+//
+// `middle` switches to hlsMiddleVerdict and its larger window, for a 206 that
+// starts after byte 0; `secrets` are handed to it.
+function sniffPlaylistStart(stream, { middle = false, secrets = [] } = {}) {
+    const maxBytes = middle ? HLS_MID_SNIFF_BYTES : HLS_SNIFF_BYTES;
     return new Promise((resolve, reject) => {
         const chunks = [];
         const prefix = Buffer.alloc(maxBytes);
         let filled = 0;
-        const verdict = () => hlsPrefixVerdict(prefix.subarray(0, filled).toString('utf8'));
+        const verdict = () => {
+            const bytes = prefix.subarray(0, filled);
+            if (middle) return hlsMiddleVerdict(bytes, secrets);
+            // A byte-order mark split across chunks: EF or EF BB alone decode
+            // to U+FFFD, which would rule the body out before the rest of the
+            // mark and the #EXTM3U after it arrive. Wait for more instead.
+            if (bytes.length > 0 && bytes.length < UTF8_BOM.length
+                && bytes.equals(UTF8_BOM.subarray(0, bytes.length))) return 'more';
+            return hlsPrefixVerdict(bytes.toString('utf8'));
+        };
         const finish = (err, ended, playlist) => {
             stream.off('readable', onReadable);
             stream.off('end', onEnd);
@@ -192,19 +245,18 @@ function normalizeAcceptRanges({ status, upstreamValue, sentRange, sentIfRange }
 //   3b. streamToClient         — anything else: stream the bytes as they arrive
 //
 // `rewriteFor(finalUrl, contentType)` returns a mapper for playlist URIs, or
-// null to stream the body untouched.
-async function relayUpstream(req, res, { upstreamUrl, label, ext, rewriteFor }) {
+// null to stream the body untouched. `password` is the account's: a 206 from
+// the middle of a body that holds it is refused (see hlsMiddleVerdict).
+async function relayUpstream(req, res, { upstreamUrl, label, ext, rewriteFor, password = '' }) {
     const { headers, sentRange, sentIfRange } = upstreamRequestHeaders(req, ext);
 
     // One controller per relay. Aborting it cancels the upstream request, which
     // is what every exit below does when the player goes away or a deadline
     // passes.
     const controller = new AbortController();
-    const abort = () => {
-        if (!controller.signal.aborted) {
-            try { controller.abort(); } catch {}
-        }
-    };
+    // abort() does nothing on a signal that is already aborted, and never
+    // throws: an abort listener that throws is reported asynchronously.
+    const abort = () => controller.abort();
     // 'close' fires whether the client finished or vanished.
     req.on('close', abort);
     // Errors caused by our own abort are expected and not worth logging.
@@ -236,7 +288,7 @@ async function relayUpstream(req, res, { upstreamUrl, label, ext, rewriteFor }) 
     if (mapper && req.method !== 'HEAD') {
         return relayRewrittenPlaylist(ctx, { upstream, finalUrl, contentType, mapper });
     }
-    return streamToClient(ctx, { upstream, contentType, mapper, sentRange, sentIfRange });
+    return streamToClient(ctx, { upstream, contentType, mapper, sentRange, sentIfRange, password });
 }
 
 // Step 1. The headers sent to the provider, and whether a range was asked for —
@@ -246,7 +298,8 @@ function upstreamRequestHeaders(req, ext) {
     // A Range on a playlist would yield a partial body that cannot be parsed or
     // rewritten. Players do not range-request playlists; skip it when we already
     // know from the extension that one is coming.
-    const expectPlaylist = String(ext || '').toLowerCase() === 'm3u8';
+    // The extension alone, through the same rule the rewrite uses.
+    const expectPlaylist = looksLikePlaylist(ext);
     if (!expectPlaylist) {
         // Left unset, fetch offers gzip/deflate. An origin that honours that on
         // a byte relay answers a Range with a Content-Range in *compressed*
@@ -407,7 +460,7 @@ const FORWARDED_HEADERS = [
 
 // Step 3b. Everything that is not a rewritten playlist: video files, live
 // segments, and HEAD requests. The bytes are piped through as they arrive.
-async function streamToClient(ctx, { upstream, contentType, mapper, sentRange, sentIfRange }) {
+async function streamToClient(ctx, { upstream, contentType, mapper, sentRange, sentIfRange, password }) {
     const { req, res, label, abort, isAbortErr } = ctx;
 
     // A playlist can also arrive where only bytes were expected — a segment
@@ -419,11 +472,19 @@ async function streamToClient(ctx, { upstream, contentType, mapper, sentRange, s
     // before reading it, because the alternative here is a video that must
     // stream and keep its Range support. A provider serving a playlist on a
     // segment path is misbehaving, and a 502 says so without leaking anything.
+    //
+    // 206 too, not only 200: players range-request segment paths, so a playlist
+    // there usually comes back as a 206 starting at byte 0.
     let sniffed = null;
-    if (!mapper && req.method !== 'HEAD' && upstream.status === 200 && upstream.body) {
+    const hasBody = upstream.status === 200 || upstream.status === 206;
+    if (!mapper && req.method !== 'HEAD' && hasBody && upstream.body) {
         const stream = Readable.fromWeb(upstream.body);
+        // A 206 that starts after byte 0 cannot show #EXTM3U; see hlsMiddleVerdict.
+        const middle = upstream.status === 206 && rangeStart(upstream.headers.get('content-range')) > 0;
+        // Raw and as the provider URL encodes it in a path.
+        const secrets = password ? [password, encodeURIComponent(password)] : [];
         try {
-            sniffed = { stream, ...await sniffPlaylistStart(stream) };
+            sniffed = { stream, ...await sniffPlaylistStart(stream, { middle, secrets }) };
         } catch (e) {
             if (!isAbortErr(e)) console.warn(`[proxy] upstream body failed for ${label}: ${e.message}`);
             stream.destroy();
@@ -516,11 +577,7 @@ const HLS_TARGET_ALLOWED_HOSTS = parseHostList(process.env.HLS_TARGET_ALLOWED_HO
 // requested from and finally fetched from, since providers 302 playlists to a CDN.
 // A panel URL that will not parse contributes nothing.
 function panelOrigin(cfg) {
-    try {
-        return normalizeUrl(cfg.serverUrl);
-    } catch {
-        return null;
-    }
+    return parseHttpUrl(cfg.serverUrl)?.url ?? null;
 }
 
 function hlsTargetOrigins(...candidates) {
@@ -544,7 +601,11 @@ function makeHlsProxyMapper(base, configToken, allowedOrigins) {
     const seen = new Set();
     let warned = false;
     let refusedOrigin = false;
-    return async (absolute, playlist = false) => {
+    // `optional` marks a link the playlist may keep unproxied, but only on a
+    // foreign host (an ad server named by X-ASSET-URI): that one gets LEAVE_AS_IS,
+    // and is not logged as a refusal. Anything else that cannot be signed, an
+    // optional link on an allowed origin included, is null and refuses the playlist.
+    return async (absolute, playlist = false, { longLived = false, optional = false } = {}) => {
         let url;
         try {
             url = new URL(absolute);
@@ -557,6 +618,7 @@ function makeHlsProxyMapper(base, configToken, allowedOrigins) {
         // assertSafeOutboundUrl alone would admit every public host.
         if (!(allowedOrigins && allowedOrigins.has(origin))
             && !HLS_TARGET_ALLOWED_HOSTS.has(url.hostname.toLowerCase())) {
+            if (optional) return LEAVE_AS_IS;
             if (!refusedOrigin) {
                 refusedOrigin = true;
                 console.warn(
@@ -584,7 +646,7 @@ function makeHlsProxyMapper(base, configToken, allowedOrigins) {
 
         if (!await vetHlsOrigin(absolute, origin)) return null;
 
-        const { u, s, e } = encodeHlsTarget(absolute, configToken, Date.now(), playlist);
+        const { u, s, e } = encodeHlsTarget(absolute, configToken, Date.now(), playlist, longLived);
         return `${base}/${configToken}/proxy/hls?u=${u}&s=${s}&e=${e}`;
     };
 }
@@ -692,6 +754,7 @@ module.exports = {
     hlsOriginVetCache,
     vetHlsOrigin,
     hlsPrefixVerdict,
+    hlsMiddleVerdict,
     normalizeAcceptRanges,
     relayUpstream,
     panelOrigin,

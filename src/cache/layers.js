@@ -11,9 +11,9 @@
 // bounds were set independently and together did not add up to any figure of
 // memory. A new data cache must pass `ledger: CACHE_BUDGET` and weigh its entries,
 // or it sits outside CACHE_MAX_MB.
-const { BoundedMap, CacheBudget } = require('./bounded-map.js');
+const { BoundedMap, CacheBudget, isKept } = require('./bounded-map.js');
 const { estimateBytes } = require('../net/read-capped.js');
-const { normalizeUrl } = require('../helpers.js');
+const { parseHttpUrl } = require('../helpers.js');
 
 // Every map the periodic sweep should visit.
 //
@@ -86,12 +86,8 @@ const CACHE_REFRESH_AHEAD = 0.8;
 // budget and a second copy of its lists per variant. JSON rather than
 // a separator, which a username or password could contain.
 function accountCacheKey(cfg) {
-    let server = cfg.serverUrl;
-    try {
-        server = new URL(normalizeUrl(cfg.serverUrl)).origin;
-    } catch {
-        // Unparseable: no request can reach it either, so the raw string is as good a key.
-    }
+    // Unparseable: no request can reach it either, so the raw string is as good a key.
+    const server = parseHttpUrl(cfg.serverUrl)?.origin ?? cfg.serverUrl;
     return JSON.stringify([server, cfg.username, cfg.password]);
 }
 
@@ -153,8 +149,8 @@ function createStreamListCache() {
     // Swept on the normal TTL, not on CACHE_STALE_MAX_AGE_MS like catCache:
     // these are by far the largest entries, so reclaiming an abandoned one
     // matters most. The one entry that must outlive that is the stale copy an
-    // outage is being served from, and it says so itself by carrying a longer
-    // ttl, which sweep() honours.
+    // outage is being served from, and it says so itself with `keepUntil`,
+    // which sweep() honours (see load below).
     const map = registerSweepable(new BoundedMap({
         maxEntries: CACHE_MAX_STREAM_ACCOUNTS,
         maxAgeMs: CACHE_TTL,
@@ -163,11 +159,10 @@ function createStreamListCache() {
         // Evicting an unexpired list means the bounds are too tight for the load;
         // the advice names the bound that did it.
         onEvict(key, entry, reason) {
-            // Against the entry's own ttl, so evicting the stale copy an outage
-            // is being served from still reports — that is when the bounds bite
-            // hardest and when losing the list hurts most.
-            const inUseFor = Math.max(CACHE_TTL, entry?.ttl || 0);
-            if (entry && entry.ts > Date.now() - inUseFor) {
+            // A stale copy an outage is being served from counts as in use too
+            // (isKept): that is when the bounds bite hardest and when losing the
+            // list hurts most.
+            if (entry && (isKept(entry) || entry.ts > Date.now() - CACHE_TTL)) {
                 const knob = reason === 'global budget'
                     ? 'CACHE_MAX_MB'
                     : 'CACHE_MAX_STREAM_ACCOUNTS or CACHE_MAX_STREAM_MB';
@@ -282,6 +277,10 @@ function createStreamListCache() {
                     const age = Date.now() - stale.ts;
                     if (age >= CACHE_STALE_MAX_AGE_MS) throw e;
                     stale.ttl = Math.min(age + CACHE_FAILURE_TTL, CACHE_STALE_MAX_AGE_MS);
+                    // The ttl only schedules the retry. This keeps the copy past
+                    // the periodic sweep for the rest of the stale window, so a
+                    // quiet minute during an outage does not lose it.
+                    stale.keepUntil = stale.ts + CACHE_STALE_MAX_AGE_MS;
                     console.warn(
                         `[cache] upstream list failed (${e.message}); serving ${stale.data.length} ` +
                         `stale items, retrying in ${CACHE_FAILURE_TTL / 1000}s`

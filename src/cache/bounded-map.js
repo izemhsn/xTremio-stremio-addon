@@ -164,19 +164,17 @@ class BoundedMap extends Map {
     // Drops entries past maxAgeMs. Caches whose expired entries are still
     // useful (see catCache) pass a deliberately generous age, or none at all.
     //
-    // An entry carrying its own ttl longer than maxAgeMs is reclaimed on that
-    // instead: the stale-on-failure path extends one deliberately so the list
-    // keeps being served through an outage, and sweeping it on the map's age
-    // silently undid that a few minutes later. A *shorter* per-entry
-    // ttl never shortens the sweep — those entries stop being served on their
-    // own ttl and are reclaimed here on the map's, exactly as before — so this
-    // only ever keeps an entry that something deliberately asked to keep.
+    // The one way an entry outlives maxAgeMs is `keepUntil`, an absolute time
+    // set by whatever needs it kept (see isKept). An entry's `ttl` says only
+    // when to serve or retry it; it plays no part here. (It used to: a ttl
+    // longer than maxAgeMs also kept an entry, which was a second, overlapping
+    // way to say the same thing.)
     sweep(now = Date.now()) {
         if (!this.maxAgeMs) return 0;
         let dropped = 0;
         for (const [key, entry] of this) {
-            const maxAge = Math.max(this.maxAgeMs, typeof entry?.ttl === 'number' ? entry.ttl : 0);
-            if (entry && typeof entry.ts === 'number' && entry.ts <= now - maxAge) {
+            if (isKept(entry, now)) continue;
+            if (entry && typeof entry.ts === 'number' && entry.ts <= now - this.maxAgeMs) {
                 super.delete(key);
                 this.totalBytes -= weightOf(entry);
                 if (this.ledger) this.ledger.remove(entry);
@@ -191,4 +189,12 @@ function weightOf(entry) {
     return typeof entry?.bytes === 'number' ? entry.bytes : 0;
 }
 
-module.exports = { BoundedMap, CacheBudget };
+// Whether an entry is still inside the window it was asked to be kept for:
+// `keepUntil`, set on the stale list an outage is served from, and on a
+// series failure remembered for longer than its map's age. The sweep and the
+// eviction warning in layers.js must agree on this, so both use it.
+function isKept(entry, now = Date.now()) {
+    return typeof entry?.keepUntil === 'number' && entry.keepUntil > now;
+}
+
+module.exports = { BoundedMap, CacheBudget, isKept };

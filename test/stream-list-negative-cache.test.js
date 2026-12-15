@@ -145,6 +145,42 @@ test('a sweep leaves the stale copy an outage is being served from', async () =>
     expect(calls, 'served from the stale copy without another upstream call').toBe(0);
 });
 
+test('the stale copy survives a sweep that runs after its retry window', async () => {
+    // The ttl extension only reaches one retry interval past now, so a sweep
+    // that ran more than CACHE_FAILURE_TTL after the last failed request
+    // deleted the copy. With no request in that minute, the next one found
+    // nothing to fall back on and the shelf went empty well inside the day.
+    stubFetch([LIST]);
+    await getAllVodStreams(cfg);
+    ageEntryBy(CACHE_TTL + 1);
+
+    stubFetch([new Error('upstream down')]);
+    expect(await getAllVodStreams(cfg)).toStrictEqual(LIST);
+
+    // No request for two minutes; the periodic sweep runs in that gap.
+    expect(sweepCaches(Date.now() + 2 * CACHE_FAILURE_TTL), 'nothing was reclaimed').toBe(0);
+    expect(onlyEntry(), 'the stale copy survived the sweep').toBeTruthy();
+
+    // The next request, two minutes on: it retries, fails, and still gets the list.
+    ageEntryBy(2 * CACHE_FAILURE_TTL);
+    stubFetch([new Error('still down')]);
+    expect(await getAllVodStreams(cfg), 'stale beats empty').toStrictEqual(LIST);
+    expect(calls, 'the provider was retried').toBe(1);
+});
+
+test('the kept stale copy is still reclaimed once the stale window is over', async () => {
+    stubFetch([LIST]);
+    await getAllVodStreams(cfg);
+    ageEntryBy(CACHE_TTL + 1);
+    stubFetch([new Error('upstream down')]);
+    await getAllVodStreams(cfg);
+
+    const { ts } = onlyEntry();
+    expect(sweepCaches(ts + CACHE_STALE_MAX_AGE_MS - 1000), 'kept inside the window').toBe(0);
+    expect(sweepCaches(ts + CACHE_STALE_MAX_AGE_MS + 1000), 'reclaimed after it').toBe(1);
+    expect(vodStreamsCache.map.size).toBe(0);
+});
+
 test('an expired list nobody is falling back on is still reclaimed on the normal TTL', async () => {
     // The other half of the rule: only an entry whose ttl was deliberately
     // extended survives. A plain expired list is the largest thing in the cache

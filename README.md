@@ -61,7 +61,9 @@ Other useful commands:
 
 | Command | What it does |
 |---|---|
+| `npm run start:env` | Starts the addon with the settings from your `.env` file (so install links keep working) |
 | `npm run dev` | Starts the addon and restarts it every time you save a file |
+| `npm run dev:env` | The same as `npm run dev`, with the settings from your `.env` file |
 | `npm test` | Runs the tests once |
 | `npm run test:watch` | Runs the tests again every time you save a file |
 
@@ -73,7 +75,7 @@ Other useful commands:
 > 2. Start the addon with this command instead of `npm start`:
 >
 >    ```bash
->    node --env-file=.env index.js
+>    npm run start:env
 >    ```
 
 ### Option 2: Docker
@@ -289,12 +291,15 @@ To set one just for a single run: `PORT=4000 npm start` (in PowerShell:
 |---|---|---|
 | `CONFIG_SECRET` | random at each start | The key that encrypts install links and live-stream links. **Required in production.** At least 32 characters. |
 | `NODE_ENV` | *(not set)* | Set to `production` on a server. The addon then refuses to start without a valid `CONFIG_SECRET`. |
-| `PUBLIC_URL` | taken from each request | Your public address, like `https://xtremio.example.com`. Used to build install links. |
+| `PUBLIC_URL` | taken from each request | Your public address, like `https://xtremio.example.com`. Used to build install links. A blank or invalid value is ignored, with a warning in the log. |
 | `TRUST_PROXY` | `false` | How many reverse proxies are in front of the addon (`true` means one). |
 | `PORT` | `3000` | The port the addon listens on. |
 | `HOST` | `0.0.0.0` | The network address to listen on (`0.0.0.0` means all). |
 | `ALLOWED_PANEL_HOSTS` | *(any provider)* | Comma-separated list of provider hostnames this server accepts. |
 | `LOG_REQUESTS` | `false` | Set to `true` to log every meta and stream request, and every call to the provider. Errors are always logged. |
+| `IMDB_STREAMS` | `true` | Adds xTremio play links to movies and episodes in Stremio's own catalogs (Cinemeta), when your provider has the same title. Set to `false` to turn this off. |
+| `IMDB_EPISODE_MATCHING` | `true` | For episodes opened from Stremio's catalogs: also finds the episode in a copy that lists the whole show as season 1, and leaves out copies whose episodes are cut into parts. Set to `false` to look each episode up by its season and episode number only. |
+| `CINEMETA_URL` | `https://v3-cinemeta.strem.io` | Where titles are looked up for `IMDB_STREAMS`. Only change it if you run your own Cinemeta copy. It must be a **public address**: like every request the addon sends, it is blocked if it points to a private or local network (like `192.168.x.x` or `localhost`), unless `ALLOW_PRIVATE_NETWORKS` is on, which is for development only. A blocked address shows as an error in the log, and Cinemeta movies get no xTremio links. |
 | `ALLOW_PRIVATE_NETWORKS` | `false` | Set to `true` to allow a provider on your local network (like `192.168.x.x`). **For development only:** it turns off the check that stops people using your server to reach private addresses. |
 
 <details>
@@ -308,7 +313,8 @@ Times are in milliseconds (1000 = 1 second).
 |---|---|---|
 | `XTREMIO_CONFIG_SECRET` | *(not set)* | Another name for `CONFIG_SECRET`. Used only when `CONFIG_SECRET` is not set. |
 | `CONFIG_SECRET_PREVIOUS` | *(not set)* | Your old secret while you change to a new one. See [Changing the secret](#what-is-config_secret). |
-| `HLS_SIGNATURE_TTL_MS` | `3600000` | How long a live-stream (HLS) link made by the addon stays valid. New links are made every time the player reloads the playlist. |
+| `HLS_SIGNATURE_TTL_MS` | `3600000` | How long a segment link in a live HLS playlist made by the addon stays valid. The player gets new links every time it reloads the playlist. |
+| `HLS_LONG_SIGNATURE_TTL_MS` | `86400000` | How long an HLS link stays valid when the player keeps it without reloading the playlist it came from: the quality versions listed in a master playlist, and every link in a movie or episode playlist. Playback that runs longer than this stops. Never shorter than `HLS_SIGNATURE_TTL_MS`. |
 
 **Limits**
 
@@ -380,6 +386,16 @@ the provider every time. When a limit is reached, the oldest entries are removed
 - **Live TV** channels come in two formats: HLS (`.m3u8`) and MPEG-TS (`.ts`). If one
   doesn't play, try the other.
 - **Series** show every episode, grouped by season.
+- **Stremio's own catalogs (Cinemeta):** when you open a movie or an episode there,
+  xTremio adds a play link for each copy your provider has (for example "EN - …" and
+  "FR - …"). Titles are found by their TMDB id, or by name and year when the provider
+  gives no TMDB id. If you installed the addon before this feature, install it again
+  with the same link so Stremio picks it up.
+  For episodes, a copy that lists the whole show as season 1 is still found (season 2
+  episode 1 is its episode right after the last one of season 1). A copy whose
+  episodes are cut into parts (one episode as two or three shorter files, common in
+  dubbed versions) gets no link for that season, because its episode numbers are
+  not the show's.
 
 ---
 
@@ -436,7 +452,7 @@ like `/<token>/proxy/...` on your server:
 | `/:config/manifest.json` | Addon description for one account, with its genres |
 | `/:config/catalog/:type/:id/:extra?.json` | Catalog items |
 | `/:config/meta/:type/:id.json` | Details of one channel, movie or series |
-| `/:config/stream/:type/:id.json` | Stream links for one item |
+| `/:config/stream/:type/:id.json` | Stream links for one item. Also answers Cinemeta ids (`movie/tt1375666`, `series/tt0903747:1:2`) |
 | `/:config/proxy/:kind/:file` | Streams movies, episodes and live channels |
 | `/:config/proxy/hls` | Streams the parts of a live HLS stream |
 
@@ -511,7 +527,8 @@ src/
   helpers.js        Small shared helpers: URLs, ids, value conversions
 
   routes/           One file per endpoint. Start here to follow a request
-                    (catalog, meta, stream, proxy, configure, manifest, health)
+                    (catalog, meta, stream, imdb-stream, proxy, configure,
+                    manifest, health)
   http/             Shared by the routes: CORS, errors, client IP and base URL,
                     catalog "extra" parsing, cache headers
   pages/            The HTML of the home and /configure pages
@@ -520,6 +537,7 @@ src/
                     allowed providers, login check, /configure rate limit
   xtream/           Talking to the Xtream provider, and caching its answers
   catalog/          Building catalogs: kinds, sorting, filtering, pages
+  imdb/             Cinemeta (IMDb) ids: looking up a title, finding it on the provider
   proxy/            Streaming through the addon, and rewriting HLS playlists
   net/              Safe outgoing requests: blocks private addresses, DNS, size limits
   cache/            Memory caches with size limits

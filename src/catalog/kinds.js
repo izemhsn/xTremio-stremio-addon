@@ -8,7 +8,16 @@
 // This is where the catalog meets the panel: the table names the loaders and the
 // list caches, which is why it is here and not in shelf.js, and why shelf.js takes
 // the `kind` it needs as an argument instead.
-const { accountCacheKey } = require('../cache/layers.js');
+const {
+    accountCacheKey,
+    registerSweepable,
+    CACHE_TTL,
+    CACHE_BUDGET,
+    CACHE_MAX_CATEGORY_LISTS
+} = require('../cache/layers.js');
+const { BoundedMap } = require('../cache/bounded-map.js');
+const { estimateBytes } = require('../net/read-capped.js');
+const { categoryNameOf } = require('../helpers.js');
 const {
     getCategories,
     getCategoryStreams,
@@ -128,14 +137,17 @@ async function selectCatalogSource(cfg, kind, genre, now = Date.now()) {
     }
     // Stremio marks genre required, but a bare catalog request still falls back
     // to the first category rather than showing an empty shelf.
-    const selectedGenre = genre || (categories[0] && categories[0].category_name);
+    // Compared as strings (categoryNameOf): panels using JSON_NUMERIC_CHECK send
+    // an all-digit name ("2024", "0") as a number, while the genre Stremio sends
+    // back is a string.
+    const selectedGenre = genre ? String(genre) : categoryNameOf(categories[0]);
     // Every category with that name, not the first: the manifest offers
     // each name once.
-    const ids = [...new Set(categories
-        .filter(c => c.category_name === selectedGenre)
-        .map(c => String(c.category_id)))];
-    if (!ids.length) return null;
-    const idSet = new Set(ids);
+    const idSet = new Set(categories
+        .filter(c => categoryNameOf(c) === selectedGenre)
+        .map(c => String(c.category_id)));
+    if (!idSet.size) return null;
+    const ids = [...idSet];
 
     // Unambiguous for any ids, and exactly the old `category:<id>` for one numeric id.
     const selection = `category:${ids.map(encodeURIComponent).sort().join(',')}`;
@@ -144,7 +156,7 @@ async function selectCatalogSource(cfg, kind, genre, now = Date.now()) {
     // category is asked directly. Real providers have answered each of the two
     // calls with a transient empty list while the other worked.
     if (kind.matchCategoryName) {
-        const genreLower = String(selectedGenre || '').toLowerCase();
+        const genreLower = selectedGenre.toLowerCase();
         const all = await kind.loadAll(cfg);
         // The name takes part in the filter below, so it takes part in the selection.
         const scoped = `${selection}${VIEW_KEY_SEP}${genreLower}`;
@@ -154,7 +166,7 @@ async function selectCatalogSource(cfg, kind, genre, now = Date.now()) {
         // falls back to its category name.
         const items = all.filter(s => (hasCategoryIds(s)
             ? inCategories(s, idSet)
-            : Boolean(genreLower) && String(s.category_name || '').toLowerCase() === genreLower));
+            : Boolean(genreLower) && categoryNameOf(s).toLowerCase() === genreLower));
         if (items.length) {
             return { items: rememberCatalogSelection(all, scoped, items, now), source: all, selection: scoped };
         }
@@ -172,12 +184,47 @@ async function selectCatalogSource(cfg, kind, genre, now = Date.now()) {
         }
     }
 
-    // One cached per-category list is its own identity token. Several are merged into
-    // a fresh array, whose sorted view is computed per request and collected with it.
+    // One cached per-category list is its own identity token. Several are merged
+    // once and the merge reused (mergedCategoryList), so the sorted-view memo, keyed
+    // by array identity, also works across pages and variants.
     const lists = await Promise.all(ids.map(id => getCategoryStreams(cfg, kind.categoryAction, id)));
     if (lists.length === 1) return { items: lists[0], source: lists[0], selection };
-    const merged = uniqueById(lists.flat(), kind.idField);
+    const merged = mergedCategoryList(cfg, kind, lists, selection);
     return { items: merged, source: merged, selection };
+}
+
+// Merged per-category lists, so paging a genre that spans several categories
+// does not re-merge and re-sort it per request. A data cache like any other:
+// weighed against CACHE_MAX_MB, bounded and swept, because a merge holds the
+// items of every list it came from, those the category cache has since evicted
+// included. Keyed by account and genre. Each entry records which lists it was
+// built from by number (not by reference), and a refetch of any of them is a
+// new array with a new number, so the merge is rebuilt from the fresh lists.
+const mergedCategoryCache = registerSweepable(new BoundedMap({
+    maxEntries: CACHE_MAX_CATEGORY_LISTS,
+    maxAgeMs: CACHE_TTL,
+    ledger: CACHE_BUDGET
+}));
+const listNumbers = new WeakMap();
+let nextListNumber = 0;
+
+function listNumber(list) {
+    let n = listNumbers.get(list);
+    if (n === undefined) {
+        n = ++nextListNumber;
+        listNumbers.set(list, n);
+    }
+    return n;
+}
+
+function mergedCategoryList(cfg, kind, lists, selection) {
+    const key = `${accountCacheKey(cfg)}\n${kind.categoryAction}\n${selection}`;
+    const builtFrom = lists.map(listNumber).join(',');
+    const hit = mergedCategoryCache.get(key);
+    if (hit && hit.builtFrom === builtFrom && hit.ts > Date.now() - CACHE_TTL) return hit.data;
+    const merged = uniqueById(lists.flat(), kind.idField);
+    mergedCategoryCache.set(key, { data: merged, ts: Date.now(), builtFrom, bytes: estimateBytes(merged) });
+    return merged;
 }
 
 module.exports = {
@@ -186,5 +233,6 @@ module.exports = {
     DEGRADED_CATALOG_LOG_INTERVAL_MS,
     degradedCatalogLogged,
     noteDegradedCatalog,
+    mergedCategoryCache,
     selectCatalogSource
 };

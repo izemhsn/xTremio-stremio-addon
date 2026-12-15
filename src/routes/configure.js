@@ -9,7 +9,7 @@ const express = require('express');
 
 const { decodeConfig } = require('../config/token.js');
 const { asString, normalizeUrl } = require('../helpers.js');
-const { hostnameOf, panelHostAllowed } = require('../config/panel-allowlist.js');
+const { panelHostOf, panelHostAllowed } = require('../config/panel-allowlist.js');
 const { validateXtremioCredentials } = require('../config/validate.js');
 const { rateLimitConfigure } = require('../config/rate-limit.js');
 const { renderConfigPage } = require('../pages/configure.js');
@@ -114,8 +114,10 @@ router.post('/configure', parseConfigureForm, async (req, res) => {
     // itself a request to the host the caller chose. The reply does not list the
     // allowed hosts — whether to publish that is the operator's decision.
     if (!panelHostAllowed(rawServerUrl)) {
+        // Only the host is logged, never the raw input: a URL the host cannot be
+        // read from ("ftp://user:pass@...") may still hold a password.
         console.warn(
-            `[configure] refused ${JSON.stringify(hostnameOf(rawServerUrl) || rawServerUrl.slice(0, 100))}: ` +
+            `[configure] refused ${JSON.stringify(panelHostOf(rawServerUrl) || '(unparseable)')}: ` +
             'not in ALLOWED_PANEL_HOSTS'
         );
         return fail('This instance only accepts accounts from specific providers, and that server is not one of them.');

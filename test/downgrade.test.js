@@ -112,6 +112,146 @@ test('a scheme-less URL still reaches an http-only panel, just second', async ()
     expect(result.downgrade).toBeNull();
 });
 
+// A host whose https port runs something else (a website, a reverse proxy) that
+// answers /player_api.php with JSON, while the panel itself is on http. The
+// guessed https attempt used to take that JSON as the final word and report
+// "Not a valid Xtream server" without ever trying http.
+function stubWebsiteOnHttps({ httpsBody = { message: 'Not Found' }, httpsStatus = 404, httpsHtml = false } = {}) {
+    const attempted = [];
+    global.fetch = async (url) => {
+        const scheme = new URL(url).protocol.replace(':', '');
+        attempted.push(scheme);
+        if (scheme === 'https') {
+            // An HTML page instead of JSON: reading it as JSON throws, as a
+            // real body starting with "<!DOCTYPE html>" does.
+            const json = httpsHtml
+                ? async () => { throw new SyntaxError('Unexpected token \'<\', "<!DOCTYPE "... is not valid JSON'); }
+                : async () => httpsBody;
+            return { ok: httpsStatus < 300, status: httpsStatus, json };
+        }
+        return { ok: true, status: 200, json: async () => ({ user_info: OK_USER }) };
+    };
+    return attempted;
+}
+
+test('a scheme-less URL whose https port answers non-panel JSON still reaches the http panel', async () => {
+    const attempted = stubWebsiteOnHttps();
+
+    const result = await validateXtremioCredentials('provider.test', 'u', 'p');
+
+    expect(attempted).toStrictEqual(['https', 'http']);
+    expect(result.valid, result.error).toBe(true);
+    expect(result.resolvedUrl).toMatch(/^http:/);
+});
+
+test('a real panel on the guessed https port that rejects the password is believed', async () => {
+    // It answered as a panel, so its answer stands: retrying would send the
+    // same password over http in cleartext for nothing.
+    const attempted = stubWebsiteOnHttps({ httpsStatus: 200, httpsBody: { user_info: { auth: 0 } } });
+
+    const result = await validateXtremioCredentials('provider.test', 'u', 'p');
+
+    expect(attempted).toStrictEqual(['https']);
+    expect(result).toStrictEqual({ valid: false, error: 'Invalid username or password' });
+});
+
+test('a guessed https panel that rejects the login with an empty body is believed, not retried over http', async () => {
+    // Some panels (XUI) answer a wrong password with 200 and [], {} or null. That
+    // is a panel's answer: retrying over http would send the same password in
+    // cleartext. Only a 404 says /player_api.php does not exist on that port.
+    for (const [httpsStatus, httpsBody] of [[200, []], [200, {}], [200, null], [401, {}], [403, { error: 'forbidden' }]]) {
+        const attempted = stubWebsiteOnHttps({ httpsStatus, httpsBody });
+
+        const result = await validateXtremioCredentials('provider.test', 'u', 'p');
+
+        const label = `${httpsStatus} ${JSON.stringify(httpsBody)}`;
+        expect(attempted, `${label}: nothing may go out over http`).toStrictEqual(['https']);
+        expect(result.valid, label).toBe(false);
+    }
+});
+
+test('a guessed https that answers with an HTML page other than 404 is believed, not retried over http', async () => {
+    // The 404-only rule was checked after the body was read as JSON, so an HTML
+    // body threw first, and the catch block moved on to http whenever another
+    // attempt was left. A panel rejecting the login with an HTML 401/403 page
+    // got the same password again in cleartext.
+    for (const httpsStatus of [401, 403, 200, 500]) {
+        const attempted = stubWebsiteOnHttps({ httpsStatus, httpsHtml: true });
+
+        const result = await validateXtremioCredentials('provider.test', 'u', 'p');
+
+        expect(attempted, `${httpsStatus} HTML: nothing may go out over http`).toStrictEqual(['https']);
+        expect(result.valid, `${httpsStatus} HTML`).toBe(false);
+    }
+});
+
+test('when the guessed https answers but not as a panel, the message says to type http:// if the panel uses it', async () => {
+    // Nothing is retried over http, so the password is never re-sent in
+    // cleartext without being asked; but "Not a valid Xtream server" left the
+    // user with a panel that works over http and no idea why it was refused.
+    for (const opts of [{ httpsStatus: 200, httpsHtml: true }, { httpsStatus: 403, httpsHtml: true }, { httpsStatus: 200, httpsBody: {} }, { httpsStatus: 200, httpsBody: [] }]) {
+        const attempted = stubWebsiteOnHttps(opts);
+        const result = await validateXtremioCredentials('provider.test', 'u', 'p');
+        expect(attempted, JSON.stringify(opts)).toStrictEqual(['https']);
+        expect(result.valid).toBe(false);
+        expect(result.error, JSON.stringify(opts)).toMatch(/enter the address starting with http:\/\//);
+        // Some real https panels answer a wrong password with `200 []`, so the
+        // message must not point only at http: a user with a typo would switch
+        // to http:// and send the same wrong password in cleartext.
+        expect(result.error, JSON.stringify(opts)).toMatch(/username and password/);
+    }
+});
+
+test('after the https 404 is skipped, an http panel that cannot be reached is reported as unreachable', async () => {
+    // The skipped 404 counted as "a server answered", which chose the message,
+    // so a panel that was down was called "Not a valid Xtream server".
+    const attempted = [];
+    global.fetch = async (url) => {
+        const scheme = new URL(url).protocol.replace(':', '');
+        attempted.push(scheme);
+        if (scheme === 'https') return { ok: false, status: 404, json: async () => ({ message: 'Not Found' }) };
+        throw Object.assign(new Error('connect refused'), { cause: { code: 'ECONNREFUSED' } });
+    };
+
+    const result = await validateXtremioCredentials('provider.test', 'u', 'p');
+
+    expect(attempted).toStrictEqual(['https', 'http']);
+    expect(result.valid).toBe(false);
+    expect(result.error).toMatch(/Cannot reach that server/);
+});
+
+test('a guessed https that answers 404 with an HTML page still falls through to the http panel', async () => {
+    // The common case: a website on 443 with no /player_api.php, the panel on 80.
+    const attempted = stubWebsiteOnHttps({ httpsStatus: 404, httpsHtml: true });
+
+    const result = await validateXtremioCredentials('provider.test', 'u', 'p');
+
+    expect(attempted).toStrictEqual(['https', 'http']);
+    expect(result.valid, result.error).toBe(true);
+});
+
+test('a server URL with a scheme other than http(s) is refused before any request', async () => {
+    // normalizeUrl put http:// in front of anything without an http(s) scheme,
+    // so "ftp://panel.test" became http://ftp://panel.test and the login check
+    // went to a host called "ftp".
+    for (const serverUrl of ['ftp://panel.test', 'javascript://panel.test', 'file://panel.test']) {
+        const attempted = stubProvider({ works: ['http', 'https'] });
+        const result = await validateXtremioCredentials(serverUrl, 'u', 'p');
+        expect(attempted, `${serverUrl}: nothing contacted`).toStrictEqual([]);
+        expect(result.valid).toBe(false);
+        expect(result.error).toMatch(/server URL is not valid/);
+    }
+});
+
+test('a typed https:// that answers non-panel JSON is not retried over http', async () => {
+    const attempted = stubWebsiteOnHttps();
+
+    const result = await validateXtremioCredentials('https://provider.test', 'u', 'p');
+
+    expect(attempted).toStrictEqual(['https']);
+    expect(result).toStrictEqual({ valid: false, error: 'Not a valid Xtream server' });
+});
+
 test('a typed http:// is still tried first, with https only as the upgrade', async () => {
     // The scheme-less reordering must not second-guess a scheme the user typed.
     const attempted = stubProvider({ works: ['http', 'https'] });

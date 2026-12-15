@@ -17,6 +17,7 @@ const {
     typeMatchesId,
     toIsoDate,
     titleOf,
+    categoryNameOf,
     ratingOf,
     splitList,
     youtubeTrailers,
@@ -80,7 +81,9 @@ function buildLiveMeta(channel) {
         name: titleOf(channel.name) || undefined,
         poster: channel.stream_icon || undefined,
         posterShape: 'square',
-        genres: channel.category_name ? [channel.category_name] : [],
+        // As a string (categoryNameOf): a JSON_NUMERIC_CHECK panel sends "2024"
+        // or "0" as a number, and Stremio's genres are strings.
+        genres: categoryNameOf(channel) ? [categoryNameOf(channel)] : [],
         description: titleOf(channel.name) || undefined
     };
 }
@@ -107,9 +110,31 @@ async function sendMovieMeta(res, cfg, id) {
     return res.json({ meta: buildMovieMeta(streamId, info), ...withCacheHints(res, 86400) });
 }
 
-// "90" -> "90 min". Empty values stay undefined so the field is omitted.
+// A runtime for Stremio, in minutes, from the shapes panels send:
+// a number of minutes ("90", 42.5, "45 min", `episode_run_time`) or a clock
+// string ("01:52:00", the `duration` of get_vod_info). Passing the clock string
+// through gave "01:52:00 min". Zero, empty and anything else are undefined,
+// so the field is left out rather than shown garbled. A two-part clock
+// ("52:30") is left out too: it could be minutes and seconds or hours and
+// minutes, and a wrong runtime is worse than none.
 function asMinutes(value) {
-    return value ? `${value} min` : undefined;
+    const text = String(value ?? '').trim();
+    let minutes = NaN;
+    const clock = /^(\d+):(\d{1,2}):(\d{1,2})$/.exec(text);
+    const plain = /^(\d+(?:\.\d+)?)\s*(?:m|mins?|minutes?)?$/i.exec(text);
+    if (clock) {
+        minutes = Number(clock[1]) * 60 + Number(clock[2]) + Number(clock[3]) / 60;
+    } else if (plain) {
+        minutes = Number(plain[1]);
+    }
+    minutes = Math.round(minutes);
+    return minutes > 0 ? `${minutes} min` : undefined;
+}
+
+// `duration_secs` is the exact one when the panel sends it.
+function secondsAsMinutes(value) {
+    const minutes = Math.round(Number(value) / 60);
+    return minutes > 0 ? `${minutes} min` : undefined;
 }
 
 function buildMovieMeta(streamId, info) {
@@ -125,7 +150,8 @@ function buildMovieMeta(streamId, info) {
         description: movie.plot || movie.description || undefined,
         releaseInfo: movie.releasedate ? String(movie.releasedate) : undefined,
         genres: splitList(movie.genre),
-        runtime: asMinutes(movie.duration) || asMinutes(movie.episode_run_time),
+        runtime: secondsAsMinutes(movie.duration_secs) || asMinutes(movie.duration)
+            || asMinutes(movie.episode_run_time),
         director: splitList(movie.director),
         cast: splitList(movie.cast),
         imdbRating: ratingOf(movie.rating),
@@ -169,7 +195,13 @@ async function sendSeriesMeta(res, cfg, id) {
         console.warn(`[meta] no usable data for series ${seriesId}`);
         return res.json({ meta: null });
     }
-    return res.json({ meta: buildSeriesMeta(seriesId, series, videos), ...withCacheHints(res, 3600) });
+    // A page with nothing to play goes out without cache hints, so the route's
+    // no-store stands: an episodes-less answer is likelier a bad get_series_info
+    // call (data.js keeps it only for SERIES_INFO_NEGATIVE_TTL), and Stremio
+    // must ask again to pick up the episodes once the panel sends them.
+    const meta = buildSeriesMeta(seriesId, series, videos);
+    if (!videos.length) return res.json({ meta });
+    return res.json({ meta, ...withCacheHints(res, 3600) });
 }
 
 function buildSeriesMeta(seriesId, series, videos) {

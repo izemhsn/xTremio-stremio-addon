@@ -33,6 +33,12 @@ const ALLOW_PRIVATE_NETWORKS = process.env.ALLOW_PRIVATE_NETWORKS === 'true';
 // alone in the URL and the TLS options, so SNI and certificate validation still
 // happen against the real name rather than a bare IP.
 const DNS_PIN_TTL_MS = 60 * 1000;
+// A pin is reused by the check only while it has at least this long left. The
+// connection is made a moment after the check, and pinnedLookup refuses an
+// expired pin, so a pin reused in its last milliseconds failed the request that
+// had just passed the check (ENOTFOUND). Closer to expiry than this, the host is
+// looked up and pinned again: still one lookup per host per minute, just earlier.
+const DNS_PIN_REUSE_MARGIN_MS = 10 * 1000;
 const DNS_PIN_MAX_HOSTS = 1000;
 const dnsPins = new Map();
 
@@ -183,7 +189,9 @@ async function resolveHostAddresses(hostname, {
     let timer;
     const deadline = new Promise((_, reject) => {
         timer = setTimeout(() => {
-            try { resolver.cancel(); } catch {}
+            // Best effort: the lookups may already have finished. The timeout
+            // error below is what the caller acts on either way.
+            try { resolver.cancel(); } catch { /* nothing left to cancel */ }
             reject(Object.assign(
                 new Error(`DNS lookup for ${hostname} timed out after ${timeoutMs}ms`),
                 { code: 'ETIMEOUT', hostname }
@@ -210,7 +218,9 @@ async function resolveHostAddresses(hostname, {
         if (!dnsFallback.warned) {
             dnsFallback.warned = true;
             let servers = '';
-            try { servers = ` (it was configured with ${resolver.getServers().join(', ') || 'no servers'})`; } catch {}
+            // The server list only adds detail to the warning; the warning still
+            // goes out without it.
+            try { servers = ` (it was configured with ${resolver.getServers().join(', ') || 'no servers'})`; } catch { /* keep the warning without it */ }
             log.warn(
                 `[dns] the built-in resolver cannot reach its nameservers: ${failure.code}${servers}. ` +
                 'Falling back to the operating system resolver, which works but cannot be cancelled, ' +
@@ -221,6 +231,27 @@ async function resolveHostAddresses(hostname, {
     } finally {
         clearTimeout(timer);
     }
+}
+
+// Lookups in progress, by hostname, so concurrent checks of one host share a
+// lookup: a categories refresh sends three panel requests at once, and a busy
+// CDN host gets a burst of requests whenever its pin is renewed. Only the
+// lookup is shared; each caller still vets the addresses itself, and only
+// assertSafeOutboundUrl pins them. Nothing is remembered once it settles, so
+// a failed lookup is simply tried again by the next request. Keyed on the
+// resolver as well, so a test's fake resolver never answers for another's.
+const lookupsInFlight = new Map();
+
+function sharedLookup(hostname, resolve) {
+    const inFlight = lookupsInFlight.get(hostname);
+    if (inFlight && inFlight.resolve === resolve) return inFlight.promise;
+    const promise = Promise.resolve()
+        .then(() => resolve(hostname))
+        .finally(() => {
+            if (lookupsInFlight.get(hostname)?.promise === promise) lookupsInFlight.delete(hostname);
+        });
+    lookupsInFlight.set(hostname, { resolve, promise });
+    return promise;
 }
 
 async function assertSafeOutboundUrl(inputUrl, { resolve = resolveHostAddresses } = {}) {
@@ -240,10 +271,11 @@ async function assertSafeOutboundUrl(inputUrl, { resolve = resolveHostAddresses 
     const directIp = net.isIP(hostname) ? [{ address: hostname }] : null;
     // A host vetted within the pin window is not resolved again, which
     // keeps the resolver off the relay hot path. Only vetted addresses are pinned,
-    // and reuse does not extend the pin.
+    // and reuse does not extend the pin; one near its end is renewed instead
+    // (see DNS_PIN_REUSE_MARGIN_MS).
     const pinned = directIp ? null : dnsPins.get(hostname);
-    if (pinned && pinned.expiresAt > Date.now()) return url;
-    const addresses = directIp || await resolve(hostname);
+    if (pinned && pinned.expiresAt - Date.now() > DNS_PIN_REUSE_MARGIN_MS) return url;
+    const addresses = directIp || await sharedLookup(hostname, resolve);
     if (!addresses.length) throw new Error(`Could not resolve outbound host: ${hostname}`);
 
     for (const { address } of addresses) {
@@ -266,8 +298,13 @@ async function assertSafeOutboundUrl(inputUrl, { resolve = resolveHostAddresses 
 function discardBody(res) {
     try {
         const body = res?.body;
-        if (body && !body.locked) body.cancel().catch(() => {});
-    } catch {}
+        // Cancelling only frees the connection early. If it fails, undici still
+        // releases the connection once the response is garbage-collected, so the
+        // error is ignored rather than reported.
+        if (body && !body.locked) body.cancel().catch(() => { /* released later by GC */ });
+    } catch {
+        // Same: a body that cannot be cancelled is released by GC.
+    }
 }
 
 // `onFinalUrl` reports the URL that actually produced the returned response,
@@ -287,12 +324,8 @@ async function safeFetch(inputUrl, options = {}, { maxRedirects = 3, onFinalUrl 
             redirect: 'manual',
             ...(PINNED_DISPATCHER ? { dispatcher: PINNED_DISPATCHER } : {})
         });
-        if (![301, 302, 303, 307, 308].includes(res.status)) {
-            onFinalUrl?.(url.toString());
-            return res;
-        }
-
-        const location = res.headers.get('location');
+        // Not a redirect, or one with nowhere to go: this is the answer.
+        const location = [301, 302, 303, 307, 308].includes(res.status) ? res.headers.get('location') : null;
         if (!location) {
             onFinalUrl?.(url.toString());
             return res;

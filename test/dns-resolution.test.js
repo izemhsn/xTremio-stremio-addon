@@ -188,6 +188,71 @@ test('a host vetted within the pin window is not looked up again', async () => {
     expect(lookups, 'an expired pin is looked up again').toBe(2);
 });
 
+test('a pin about to expire is renewed by the check, so the connection right after still finds it', async () => {
+    // The check reused any pin that had not yet expired, without extending it,
+    // and the connection is made a moment later. A pin checked in its last
+    // milliseconds had expired by then, pinnedLookup refused it, and the
+    // request failed with ENOTFOUND (a 502 for that segment).
+    const { pinnedLookup } = require('./support/internals.js');
+    dnsPins.clear();
+    let lookups = 0;
+    const resolve = async () => {
+        lookups++;
+        return [{ address: '93.184.216.34', family: 4 }];
+    };
+
+    await assertSafeOutboundUrl('http://cdn.edge.test/a.ts', { resolve });
+    dnsPins.get('cdn.edge.test').expiresAt = Date.now() + 20; // nearly expired
+
+    await assertSafeOutboundUrl('http://cdn.edge.test/b.ts', { resolve }); // the check
+    await new Promise(r => setTimeout(r, 40));                           // the connection, a moment later
+
+    let error;
+    let address;
+    pinnedLookup('cdn.edge.test', {}, (err, addr) => { error = err; address = addr; });
+    expect(error, 'the connection found a live pin').toBeNull();
+    expect(address).toBe('93.184.216.34');
+    expect(lookups, 'the nearly expired pin was renewed').toBe(2);
+});
+
+test('concurrent checks of the same host share one lookup', async () => {
+    // A categories refresh sends three panel requests at once, and a busy CDN
+    // host gets a burst of requests whenever its pin is renewed. Each used to
+    // make its own lookup.
+    dnsPins.clear();
+    let lookups = 0;
+    let release;
+    const gate = new Promise(r => { release = r; });
+    const resolve = async () => {
+        lookups++;
+        await gate;
+        return [{ address: '93.184.216.34', family: 4 }];
+    };
+
+    const checks = [1, 2, 3].map(n => assertSafeOutboundUrl(`http://cdn.shared.test/${n}.ts`, { resolve }));
+    release();
+    const urls = await Promise.all(checks);
+
+    expect(lookups, 'one lookup for three concurrent checks').toBe(1);
+    expect(urls.map(u => u.pathname)).toStrictEqual(['/1.ts', '/2.ts', '/3.ts']);
+    expect(dnsPins.get('cdn.shared.test').addresses[0].address).toBe('93.184.216.34');
+});
+
+test('a shared lookup that fails fails every waiting check, and the next one tries again', async () => {
+    dnsPins.clear();
+    let lookups = 0;
+    const failing = async () => { lookups++; throw Object.assign(new Error('SERVFAIL'), { code: 'ESERVFAIL' }); };
+
+    const results = await Promise.allSettled([1, 2].map(n => assertSafeOutboundUrl(`http://cdn.flaky.test/${n}`, { resolve: failing })));
+    expect(results.map(r => r.status)).toStrictEqual(['rejected', 'rejected']);
+    expect(lookups, 'one lookup for both').toBe(1);
+
+    // A failure is not remembered: the next check looks the host up again.
+    const ok = async () => { lookups++; return [{ address: '93.184.216.34', family: 4 }]; };
+    await assertSafeOutboundUrl('http://cdn.flaky.test/3', { resolve: ok });
+    expect(lookups).toBe(2);
+});
+
 test('an address the resolver returns is still vetted', async () => {
     await expect(
         assertSafeOutboundUrl('http://sneaky.test/', { resolve: async () => [{ address: '10.0.0.5', family: 4 }] })

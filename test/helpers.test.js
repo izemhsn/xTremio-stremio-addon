@@ -4,6 +4,7 @@ process.env.CONFIG_SECRET = process.env.CONFIG_SECRET || 'test-secret-for-unit-t
 const {
     escapeHtml,
     normalizeUrl,
+    parseHttpUrl,
     buildUrl,
     buildXtremioApiUrl,
     isNumericId,
@@ -58,6 +59,28 @@ test('normalizeUrl lowercases a capitalized scheme instead of prefixing another'
     // Only the scheme. The host keeps its case here; URL parsing lowercases it,
     // and the path is case-sensitive and must not be touched.
     expect(normalizeUrl('HTTP://Example.COM/Path')).toBe('http://Example.COM/Path');
+});
+
+test('parseHttpUrl reads a typed address the way every request will use it', () => {
+    expect(parseHttpUrl('panel.test:8080/')).toStrictEqual({
+        url: 'http://panel.test:8080', origin: 'http://panel.test:8080', hostname: 'panel.test',
+        schemeTyped: false, hasCredentials: false
+    });
+    expect(parseHttpUrl('  HTTPS://Panel.Test/sub/  ')).toStrictEqual({
+        url: 'https://Panel.Test/sub', origin: 'https://panel.test', hostname: 'panel.test',
+        schemeTyped: true, hasCredentials: false
+    });
+    expect(parseHttpUrl('http://[2001:db8::1]:8080').hostname).toBe('[2001:db8::1]');
+    // The disguised prefix from the allowlist bug reads as the host it reaches.
+    expect(parseHttpUrl('evil.test://panel.allowed.test')).toBeNull();
+    expect(parseHttpUrl('http://u:p@panel.test').hasCredentials).toBe(true);
+});
+
+test('parseHttpUrl refuses what no request could use', () => {
+    for (const raw of [undefined, null, '', '   ', '/', '//', 'ftp://panel.test', 'javascript://x',
+        'http://bad host', 'http://', 'https://']) {
+        expect(parseHttpUrl(raw), JSON.stringify(raw)).toBeNull();
+    }
 });
 
 test('buildUrl skips null and undefined params but keeps empty strings', () => {

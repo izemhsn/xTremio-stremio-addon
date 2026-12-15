@@ -26,7 +26,11 @@ const {
     encodeHlsTarget,
     decodeHlsTarget,
     signHlsTarget,
-    hlsPrefixVerdict
+    hlsPrefixVerdict,
+    hlsMiddleVerdict,
+    HLS_SIGNATURE_TTL_MS,
+    LEAVE_AS_IS,
+    makeHlsProxyMapper
 } = require('./support/internals.js');
 
 const realFetch = global.fetch;
@@ -104,6 +108,102 @@ function providerHandler(req, res) {
         return res.end(body);
     }
 
+    // The same misbehaviour, answered as a 206 because the player sent a Range
+    // (players range-request .ts paths). Neither the path nor the content type
+    // says "playlist", so the 206 refusal for known playlists does not apply.
+    if (req.url === `/live/${creds}/15.ts`) {
+        const body = [
+            '#EXTM3U',
+            '#EXTINF:8.000,',
+            `${providerBase}/hls/${creds}/seg1.ts`,
+            ''
+        ].join('\n');
+        const len = Buffer.byteLength(body);
+        res.writeHead(206, {
+            'Content-Type': 'text/plain',
+            'Content-Range': `bytes 0-${len - 1}/${len}`,
+            'Content-Length': len
+        });
+        return res.end(body);
+    }
+
+    // A playlist on a .ts path whose byte-order mark arrives split: the first
+    // network chunk is only its first byte (0xEF). Decoded alone, that byte is
+    // U+FFFD, which the sniff read as "not a playlist".
+    if (req.url === `/live/${creds}/18.ts`) {
+        const rest = Buffer.concat([
+            Buffer.from([0xbb, 0xbf]),
+            Buffer.from(`#EXTM3U\n#EXTINF:8.000,\n${providerBase}/hls/${creds}/seg1.ts\n`, 'utf8')
+        ]);
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+        res.write(Buffer.from([0xef]));
+        setTimeout(() => res.end(rest), 50);
+        return;
+    }
+
+    // A playlist on a .ts path, answered to a ranged request from the middle,
+    // so the body starts after #EXTM3U and the start-of-body sniff cannot see it.
+    if (req.url === `/live/${creds}/23.ts`) {
+        const whole = `#EXTM3U\n#EXTINF:8.000,\n${providerBase}/hls/${creds}/seg1.ts\n#EXTINF:8.000,\n${providerBase}/hls/${creds}/seg2.ts\n`;
+        const from = 8;
+        const part = Buffer.from(whole, 'utf8').subarray(from);
+        res.writeHead(206, {
+            'Content-Type': 'text/plain',
+            'Content-Range': `bytes ${from}-${from + part.length - 1}/${Buffer.byteLength(whole)}`,
+            'Content-Length': part.length
+        });
+        return res.end(part);
+    }
+
+    // A short range from inside one long segment URL line of a playlist: no
+    // "#EXT" in it, but the URL (and its credentials) is there.
+    if (req.url === `/live/${creds}/26.ts`) {
+        const part = Buffer.from(`${providerBase}/hls/${creds}/segment-with-a-long-token-name-0001.ts?token=abc&expires=99`, 'utf8');
+        res.writeHead(206, {
+            'Content-Type': 'text/plain',
+            'Content-Range': `bytes 200-${200 + part.length - 1}/5000`,
+            'Content-Length': part.length
+        });
+        return res.end(part);
+    }
+
+    // A short range from the last line of a playlist whose segment URIs are
+    // relative: no "#EXT", no "://", and shorter than the sniff window, so the
+    // shape alone cannot tell it from subtitle text. The credentials are there.
+    if (req.url === `/live/${creds}/27.ts`) {
+        const part = Buffer.from(`${creds}/123/456.ts\n`, 'utf8');
+        res.writeHead(206, {
+            'Content-Type': 'text/plain',
+            'Content-Range': `bytes 300-${300 + part.length - 1}/${300 + part.length}`,
+            'Content-Length': part.length
+        });
+        return res.end(part);
+    }
+
+    // Text from the middle of a file that is not a playlist (a subtitle block
+    // inside a video, say): it must still be relayed.
+    if (req.url === `/live/${creds}/24.ts`) {
+        const part = Buffer.from('1\n00:00:01,000 --> 00:00:02,000\nHello there.\n', 'utf8');
+        res.writeHead(206, {
+            'Content-Type': 'video/mp2t',
+            'Content-Range': `bytes 5000-${5000 + part.length - 1}/900000`,
+            'Content-Length': part.length
+        });
+        return res.end(part);
+    }
+
+    // A real ranged answer for a transport stream: what most 206s on this
+    // route look like, and what the playlist sniff must let through intact.
+    if (req.url === `/live/${creds}/16.ts`) {
+        const part = Buffer.from([0x47, 0x40, 0x11, 0x10, 0x00, 0x42, 0xf0, 0x25]);
+        res.writeHead(206, {
+            'Content-Type': 'video/mp2t',
+            'Content-Range': `bytes 188-195/100000`,
+            'Content-Length': part.length
+        });
+        return res.end(part);
+    }
+
     // A body shorter than the sniff window, which therefore ends inside it. The
     // relay has to send exactly these bytes and finish, not wait for more.
     if (req.url === `/live/${creds}/14.ts`) {
@@ -170,6 +270,63 @@ function providerHandler(req, res) {
         ].join('\n'));
     }
 
+    // A live playlist with an ad marker. X-ASSET-URI is a different attribute
+    // that happens to end in "URI", and it names a host outside the panel.
+    // EXT-X-MAP puts its URI straight after the colon, the other place a real
+    // URI attribute can start.
+    if (req.url === `/live/${creds}/17.m3u8`) {
+        return sendPlaylist([
+            '#EXTM3U',
+            '#EXT-X-TARGETDURATION:8',
+            '#EXT-X-DATERANGE:ID="ad1",START-DATE="2026-01-01T00:00:00Z",X-ASSET-URI="https://ads.example.net/break.m3u8"',
+            `#EXT-X-MAP:URI="${providerBase}/hls/${creds}/init.mp4"`,
+            '#EXTINF:8.000,',
+            `${providerBase}/hls/${creds}/seg1.ts`,
+            ''
+        ].join('\n'));
+    }
+
+    // The same kind of ad marker, but the asset is on the provider itself, so its
+    // URL carries the account's credentials like a segment's would.
+    if (req.url === `/live/${creds}/21.m3u8`) {
+        return sendPlaylist([
+            '#EXTM3U',
+            '#EXT-X-TARGETDURATION:8',
+            `#EXT-X-DATERANGE:ID="ad2",CLASS="com.apple.hls.interstitial",START-DATE="2026-01-01T00:00:00Z",X-ASSET-URI="${providerBase}/hls/${creds}/ad.m3u8"`,
+            '#EXTINF:8.000,',
+            `${providerBase}/hls/${creds}/seg1.ts`,
+            ''
+        ].join('\n'));
+    }
+
+    // A playlist whose lines end with a bare \r (old Mac line endings). Some
+    // players split on it, so every line in it is a line.
+    if (req.url === `/live/${creds}/25.m3u8`) {
+        return sendPlaylist([
+            '#EXTM3U',
+            '#EXT-X-TARGETDURATION:8',
+            '#EXTINF:8.000,',
+            `${providerBase}/hls/${creds}/seg1.ts`,
+            ''
+        ].join('\r'));
+    }
+
+    // A movie served as HLS: a complete (VOD) playlist, which a player fetches
+    // once and then plays from for the length of the film.
+    if (req.url === `/movie/${creds}/20.m3u8`) {
+        return sendPlaylist([
+            '#EXTM3U',
+            '#EXT-X-PLAYLIST-TYPE:VOD',
+            '#EXT-X-TARGETDURATION:8',
+            '#EXTINF:8.000,',
+            `${providerBase}/hls/${creds}/seg1.ts`,
+            '#EXTINF:8.000,',
+            `${providerBase}/hls/${creds}/seg9.ts`,
+            '#EXT-X-ENDLIST',
+            ''
+        ].join('\n'));
+    }
+
     if (req.url === `/hls/${creds}/variant.m3u8`) {
         return sendPlaylist(`#EXTM3U\n#EXTINF:8.000,\n${providerBase}/hls/${creds}/seg9.ts\n`);
     }
@@ -182,6 +339,18 @@ function providerHandler(req, res) {
             '#EXTM3U',
             '#EXT-X-STREAM-INF:BANDWIDTH=1200000',
             `${providerBase}/hls/${creds}/chunklist_dvr`,
+            ''
+        ].join('\n'));
+    }
+
+    // The same master playlist with its tags indented. A tag with leading spaces
+    // is still a tag, and it still says the next line is a playlist.
+    if (req.url === `/live/${creds}/22.m3u8`) {
+        return sendPlaylist([
+            '#EXTM3U',
+            '  #EXT-X-STREAM-INF:BANDWIDTH=1200000',
+            `${providerBase}/hls/${creds}/chunklist_dvr`,
+            `  #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="en",URI="${providerBase}/hls/${creds}/chunklist_dvr"`,
             ''
         ].join('\n'));
     }
@@ -314,6 +483,107 @@ test('URI="..." attributes are rewritten too', async () => {
     expect(out).toMatch(/IV=0x1/);
 });
 
+test('an X-ASSET-URI on the provider itself is proxied, so its credentials never reach the player', async () => {
+    const res = await get('/proxy/live/21.m3u8');
+    const body = await res.text();
+
+    expect(res.status, body).toBe(200);
+    expect(body, `password leaked:\n${body}`).not.toContain(PASSWORD);
+    expect(body).toMatch(/X-ASSET-URI="http:\/\/127\.0\.0\.1:\d+\/[^"]+\/proxy\/hls\?u=[^"]+"/);
+
+    // The asset is an HLS playlist, so its link is signed as one.
+    const link = body.match(/X-ASSET-URI="([^"]+)"/)[1];
+    const q = new URL(link).searchParams;
+    expect(decodeHlsTarget(q.get('u'), q.get('s'), q.get('e'), CFG)?.playlist).toBe(true);
+});
+
+test('a playlist with bare \\r line endings is rewritten line by line, endings kept', async () => {
+    // Lines were split on \n only, so the whole playlist read as one tag line
+    // and its segment URLs went to the player unrewritten.
+    const res = await get('/proxy/live/25.m3u8');
+    const body = await res.text();
+
+    expect(res.status).toBe(200);
+    expect(body, `password leaked:\n${body}`).not.toContain(PASSWORD);
+    expect(body).not.toContain('\n');
+    expect(body.split('\r')[3]).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/[^\r]+\/proxy\/hls\?u=/);
+});
+
+test('a tag line is read as an attribute list, so every spelling of a link is found', async () => {
+    const rewrite = (text) => rewriteHlsPlaylist(text, 'http://cdn.test/p.m3u8', proxied);
+
+    // Unquoted: invalid HLS, but a panel that writes it would otherwise hand the
+    // player its own key URL, credentials and all. Written back quoted.
+    expect(await rewrite('#EXT-X-KEY:METHOD=AES-128,URI=http://cdn.test/k.bin\n'))
+        .toBe('#EXT-X-KEY:METHOD=AES-128,URI="PROXY(http://cdn.test/k.bin)"\n');
+    // A lower-case name is still the URI attribute, and keeps its spelling.
+    expect(await rewrite('#EXT-X-MAP:uri="init.mp4"\n')).toBe('#EXT-X-MAP:uri="PROXY(http://cdn.test/init.mp4)"\n');
+    // A comma inside a quoted value does not end the value.
+    expect(await rewrite('#EXT-X-DATERANGE:ID="a,b",X-ASSET-URI="http://cdn.test/ad.m3u8"\n'))
+        .toBe('#EXT-X-DATERANGE:ID="a,b",X-ASSET-URI="PROXY(http://cdn.test/ad.m3u8)"\n');
+    // Names that are not links are left alone, URLs in them included.
+    const iptv = '#EXTINF:-1 tvg-logo="http://logo.test/a.png",Name\n';
+    expect(await rewrite(iptv)).toBe(iptv);
+    expect(await rewrite('#EXT-X-SESSION-DATA:DATA-ID="x",XURI="http://cdn.test/a"\n'))
+        .toBe('#EXT-X-SESSION-DATA:DATA-ID="x",XURI="http://cdn.test/a"\n');
+});
+
+test('an optional link the mapper fails to sign refuses the playlist; only a foreign one is left as it is', async () => {
+    // "Optional" means an ad server's link may stay unproxied. A link on the
+    // provider's own origin that could not be signed (a DNS blip, the origin cap)
+    // carries the account's credentials, and used to be left in the playlist too.
+    const playlist = '#EXT-X-DATERANGE:ID="ad",X-ASSET-URI="http://cdn.test/user/pass/ad.m3u8"\n';
+    const failsToSign = async () => null;
+    await expect(rewriteHlsPlaylist(playlist, 'http://cdn.test/p.m3u8', failsToSign))
+        .rejects.toMatchObject({ code: 'PLAYLIST_TARGET_REFUSED' });
+
+    const foreign = async () => LEAVE_AS_IS;
+    expect(await rewriteHlsPlaylist(playlist, 'http://cdn.test/p.m3u8', foreign)).toBe(playlist);
+});
+
+test('attributes separated by spaces, or run together after a quote, are still read one by one', async () => {
+    // A URI the tokenizer did not see as its own attribute stayed in the line
+    // as written, credentials and all.
+    const rewrite = (text) => rewriteHlsPlaylist(text, 'http://cdn.test/p.m3u8', proxied);
+    expect(await rewrite('#EXT-X-KEY:METHOD=AES-128 URI="http://cdn.test/k.bin"\n'))
+        .toBe('#EXT-X-KEY:METHOD=AES-128 URI="PROXY(http://cdn.test/k.bin)"\n');
+    expect(await rewrite('#EXT-X-KEY:METHOD=AES-128 URI=http://cdn.test/k.bin IV=0x1\n'))
+        .toBe('#EXT-X-KEY:METHOD=AES-128 URI="PROXY(http://cdn.test/k.bin)" IV=0x1\n');
+    // No separator after a quoted value, and a comma inside the next quoted one:
+    // skipping ahead to "the next comma" landed inside KEYFORMAT's value.
+    expect(await rewrite('#EXT-X-KEY:METHOD=AES-128,IV="0x1"KEYFORMAT="a,b",URI="http://cdn.test/k.bin"\n'))
+        .toBe('#EXT-X-KEY:METHOD=AES-128,IV="0x1"KEYFORMAT="a,b",URI="PROXY(http://cdn.test/k.bin)"\n');
+});
+
+test("a content-steering SERVER-URI on the provider's origin is proxied, a foreign one left", async () => {
+    // Only URI and X-...-URI were links, so a steering server named by
+    // EXT-X-CONTENT-STEERING reached the player with the credentials in it.
+    const mapper = async (u, playlist, { optional } = {}) =>
+        (u.startsWith('http://cdn.test') ? `PROXY[${playlist ? 'pl' : 'bytes'}](${u})` : (optional ? LEAVE_AS_IS : null));
+    const ours = '#EXT-X-CONTENT-STEERING:SERVER-URI="http://cdn.test/steer?username=u&password=p",PATHWAY-ID="A"\n';
+    expect(await rewriteHlsPlaylist(ours, 'http://cdn.test/p.m3u8', mapper))
+        .toBe('#EXT-X-CONTENT-STEERING:SERVER-URI="PROXY[bytes](http://cdn.test/steer?username=u&password=p)",PATHWAY-ID="A"\n');
+    const theirs = '#EXT-X-CONTENT-STEERING:SERVER-URI="https://steering.cdn.example/m.json"\n';
+    expect(await rewriteHlsPlaylist(theirs, 'http://cdn.test/p.m3u8', mapper)).toBe(theirs);
+});
+
+test('the production mapper leaves only a foreign optional link as it is', async () => {
+    const mapper = makeHlsProxyMapper('http://addon.test', 'tok', new Set(['http://cdn.test']));
+    expect(await mapper('https://ads.example.net/b.m3u8', true, { optional: true })).toBe(LEAVE_AS_IS);
+    expect(await mapper('https://ads.example.net/b.m3u8', true, { optional: false }), 'a real URI is refused').toBeNull();
+});
+
+test('a URI attribute after a comma and a space is still rewritten', async () => {
+    // Not valid HLS, but sloppy panels write it. Missing it would hand the
+    // player the provider's own key URL, credentials and all.
+    const out = await rewriteHlsPlaylist(
+        '#EXT-X-KEY:METHOD=AES-128, URI="http://cdn.test/k.bin"\n',
+        'http://cdn.test/play.m3u8',
+        proxied
+    );
+    expect(out).toBe('#EXT-X-KEY:METHOD=AES-128, URI="PROXY(http://cdn.test/k.bin)"\n');
+});
+
 test('blank lines and CRLF endings are preserved', async () => {
     // Some players are strict about line endings; a rewrite that silently
     // normalised them would break playback for reasons nobody would guess.
@@ -325,6 +595,23 @@ test('blank lines and CRLF endings are preserved', async () => {
     expect(out).toContain('#EXTM3U\r\n');
     expect(out).toContain('PROXY(http://cdn.test/seg.ts)\r\n');
     expect(out, 'blank line kept').toContain('\r\n\r\n');
+});
+
+test('a byte-order mark or leading spaces before a tag do not turn it into a URI line', async () => {
+    // HLS_BODY_PREFIX accepts a BOM and whitespace before #EXTM3U because real
+    // panels send both. The rewrite must agree: treating `\uFEFF#EXTM3U` as a
+    // relative URI replaced the header with a proxy link, and players reject a
+    // playlist with no #EXTM3U header.
+    const out = await rewriteHlsPlaylist(
+        '\uFEFF#EXTM3U\n  #EXTINF:10,\nseg1.ts\n',
+        'http://cdn.test/a/play.m3u8',
+        proxied
+    );
+    // RFC 8216 4.1: a playlist must not start with a BOM, so it is dropped.
+    expect(out.startsWith('#EXTM3U\n'), out).toBe(true);
+    expect(out).toContain('\n  #EXTINF:10,\n');
+    expect(out).toContain('PROXY(http://cdn.test/a/seg1.ts)');
+    expect(out.match(/PROXY\(/g)).toHaveLength(1);
 });
 
 test('unresolvable or non-http URIs are left alone rather than dropped', async () => {
@@ -443,6 +730,69 @@ test('the .m3u8 proxy rewrites the playlist so no credentials reach the player',
     expect(res.headers.get('content-length')).toBe(String(Buffer.byteLength(body)));
 });
 
+// --- how long a rewritten link lives ----------------------------------------
+//
+// A link only needs the short HLS_SIGNATURE_TTL_MS when the player reloads the
+// playlist it came from, which gives it fresh links. A live media playlist is
+// reloaded every few seconds. A master playlist is fetched once, and the player
+// then keeps reloading the variant link it got from it; a VOD playlist is
+// fetched once and played for the length of the film. Links from those used to
+// die after an hour, stopping playback mid-stream.
+
+// Every rewritten link, whether it is a whole line or inside a URI="..." attribute.
+const linksIn = (body) => body.match(/http:\/\/[^\s"]*\/proxy\/hls\?[^\s"]*/g) || [];
+// A link checked as if it were requested this long after it was made, the way
+// the /proxy/hls route checks it.
+const validAfter = (link, ms) => {
+    const q = new URL(link).searchParams;
+    return decodeHlsTarget(q.get('u'), q.get('s'), q.get('e'), CFG, Date.now() + ms) !== null;
+};
+const PAST_SHORT_TTL = HLS_SIGNATURE_TTL_MS + 60 * 1000;
+
+test('a variant link from a master playlist outlives the short link lifetime', async () => {
+    const res = await get('/proxy/live/7.m3u8');
+    expect(res.status).toBe(200);
+    const [variant] = linksIn(await res.text());
+    expect(variant, 'the variant was rewritten').toBeTruthy();
+    expect(validAfter(variant, PAST_SHORT_TTL), 'variant link still valid after the short TTL').toBe(true);
+});
+
+test('segment links from a VOD playlist outlive the short link lifetime', async () => {
+    const res = await get('/proxy/movie/20.m3u8');
+    expect(res.status).toBe(200);
+    const links = linksIn(await res.text());
+    expect(links.length).toBe(2);
+    for (const link of links) {
+        expect(validAfter(link, PAST_SHORT_TTL), 'VOD segment link still valid after the short TTL').toBe(true);
+    }
+});
+
+test('segment links from a live media playlist still expire after the short lifetime', async () => {
+    // The player reloads a live playlist and gets new links, so these keep the
+    // short lifetime: a leaked link stops working within the hour.
+    const res = await get('/proxy/live/5.m3u8');
+    const links = linksIn(await res.text());
+    expect(links.length).toBe(3);
+    for (const link of links) {
+        expect(validAfter(link, HLS_SIGNATURE_TTL_MS - 60 * 1000)).toBe(true);
+        expect(validAfter(link, PAST_SHORT_TTL)).toBe(false);
+    }
+});
+
+test('an attribute that only ends in URI (X-ASSET-URI) is left alone, not proxied', async () => {
+    // The URI pattern had no left boundary, so it matched the tail of
+    // X-ASSET-URI, tried to proxy the ad server, and refused the whole channel.
+    const res = await get('/proxy/live/17.m3u8');
+    const body = await res.text();
+
+    expect(res.status, body).toBe(200);
+    expect(body).toContain('X-ASSET-URI="https://ads.example.net/break.m3u8"');
+    // The real URI attributes and segment lines are still rewritten.
+    expect(body).toMatch(/^#EXT-X-MAP:URI="http:\/\/127\.0\.0\.1:\d+\/[^"]+\/proxy\/hls\?u=[^"]+"$/m);
+    expect(body).not.toContain(PASSWORD);
+    expect(linksIn(body).length, 'EXT-X-MAP + one segment').toBe(2);
+});
+
 test('a byte relay asks upstream for an unencoded body', async () => {
     // Left to undici's default it offered gzip, and an origin honouring that on
     // a ranged request answers with offsets into the compressed representation,
@@ -542,6 +892,24 @@ test('a variant playlist with no extension and a text/plain type is rewritten', 
     expect(body, 'no credentials reach the player').not.toContain(PASSWORD);
     expect(body).not.toContain(USERNAME);
     expect(body, 'its segment was rewritten in turn').toContain('/proxy/hls?u=');
+});
+
+test('an indented STREAM-INF or MEDIA tag still makes its link a playlist, which plays', async () => {
+    // Tags with leading spaces were recognised as tags, but the patterns that
+    // say "the next URI is a playlist" start with ^#, so they never matched them.
+    // The extension-less variant was signed as a segment, and fetching it gave
+    // 502 "playlist on a segment path".
+    const master = await (await get('/proxy/live/22.m3u8')).text();
+    const variantLink = master.split('\n').find(l => l.startsWith(base));
+    const mediaLink = master.match(/URI="([^"]+)"/)[1];
+
+    for (const [what, link] of [['STREAM-INF variant', variantLink], ['EXT-X-MEDIA rendition', mediaLink]]) {
+        const res = await realFetch(link);
+        const body = await res.text();
+        expect(res.status, `${what}: ${body}`).toBe(200);
+        expect(body, `${what}: rewritten in turn`).toContain('/proxy/hls?u=');
+        expect(body).not.toContain(PASSWORD);
+    }
 });
 
 test('the kind a link carries is the playlist structure, not a guess', async () => {
@@ -734,6 +1102,89 @@ test('a playlist served on a .ts path is refused, not relayed', async () => {
     expect(body, `password leaked in a relayed body:\n${body}`).not.toContain(PASSWORD);
     expect(body, 'username leaked in a relayed body').not.toContain(USERNAME);
     expect(res.status).toBe(502);
+});
+
+test('a playlist served as a 206 on a .ts path is refused, not relayed', async () => {
+    // The sniff used to run on 200 responses only, so a player's Range request
+    // turned the same disclosure back on.
+    const res = await realFetch(`${base}/${CFG}/proxy/live/15.ts`, { headers: { Range: 'bytes=0-' } });
+    const body = await res.text();
+
+    expect(body, `password leaked in a relayed body:\n${body}`).not.toContain(PASSWORD);
+    expect(body, 'username leaked in a relayed body').not.toContain(USERNAME);
+    expect(res.status).toBe(502);
+});
+
+test('a playlist whose byte-order mark arrives split across chunks is still refused', async () => {
+    const res = await get('/proxy/live/18.ts');
+    const body = await res.text();
+
+    expect(body, `password leaked in a relayed body:\n${body}`).not.toContain(PASSWORD);
+    expect(res.status).toBe(502);
+});
+
+test('a 206 from the middle of a playlist on a .ts path is refused, not relayed', async () => {
+    const res = await realFetch(`${base}/${CFG}/proxy/live/23.ts`, { headers: { Range: 'bytes=8-' } });
+    const body = await res.text();
+
+    expect(body, `password leaked in a relayed body:\n${body}`).not.toContain(PASSWORD);
+    expect(res.status).toBe(502);
+});
+
+test('a short 206 from inside a playlist URL line, with no #EXT in it, is refused too', async () => {
+    const res = await realFetch(`${base}/${CFG}/proxy/live/26.ts`, { headers: { Range: 'bytes=200-' } });
+    const body = await res.text();
+
+    expect(body, `password leaked in a relayed body:\n${body}`).not.toContain(PASSWORD);
+    expect(res.status).toBe(502);
+});
+
+test('a short 206 from a relative playlist line holding the password is refused', async () => {
+    // Its shape is the subtitle block's below, so it is the password itself
+    // that marks it: relayed, it would hand the player the account credentials.
+    const res = await realFetch(`${base}/${CFG}/proxy/live/27.ts`, { headers: { Range: 'bytes=300-' } });
+    const body = await res.text();
+
+    expect(body, `password leaked in a relayed body:\n${body}`).not.toContain(PASSWORD);
+    expect(res.status).toBe(502);
+});
+
+test('the middle-of-file check finds the password raw or URL-encoded', () => {
+    // Provider paths carry the password URL-encoded, so "p@ss/w" arrives as
+    // "p%40ss%2Fw"; either form in the range marks it.
+    const secrets = ['p@ss/w', encodeURIComponent('p@ss/w')];
+    expect(hlsMiddleVerdict(Buffer.from('alice/p@ss/w/1/2.ts\n'), secrets)).toBe('playlist');
+    expect(hlsMiddleVerdict(Buffer.from('alice/p%40ss%2Fw/1/2.ts\n'), secrets)).toBe('playlist');
+    // Text without it keeps the old rules: undecided while short, as before.
+    expect(hlsMiddleVerdict(Buffer.from('Hello there.\n'), secrets)).toBe('more');
+    expect(hlsMiddleVerdict(Buffer.from('Hello there.\n'))).toBe('more');
+});
+
+test('video bytes that happen to contain a short password are not taken for a playlist', () => {
+    // A 1-2 character password turns up in compressed video by chance (a seek
+    // in an mkv now and then). A control byte proves the range is not playlist
+    // text, so it is decided as video before the password is looked for.
+    const secrets = ['7a', encodeURIComponent('7a')];
+    const video = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x37, 0x61, 0x00, 0x9c, 0x02]);
+    expect(video.includes('7a')).toBe(true);
+    expect(hlsMiddleVerdict(video, secrets)).toBe('other');
+    // Playlist text holding the same short password is still refused.
+    expect(hlsMiddleVerdict(Buffer.from('alice/7a/1/2.ts\n'), secrets)).toBe('playlist');
+});
+
+test('a 206 of text from the middle of a file that is not a playlist is still relayed', async () => {
+    const res = await realFetch(`${base}/${CFG}/proxy/live/24.ts`, { headers: { Range: 'bytes=5000-' } });
+    expect(res.status).toBe(206);
+    expect(await res.text()).toContain('Hello there.');
+});
+
+test('a real 206 segment is still relayed byte for byte', async () => {
+    const res = await realFetch(`${base}/${CFG}/proxy/live/16.ts`, { headers: { Range: 'bytes=188-195' } });
+    const bytes = Buffer.from(await res.arrayBuffer());
+
+    expect(res.status).toBe(206);
+    expect(res.headers.get('content-range')).toBe('bytes 188-195/100000');
+    expect([...bytes]).toStrictEqual([0x47, 0x40, 0x11, 0x10, 0x00, 0x42, 0xf0, 0x25]);
 });
 
 test('the sniff decides at the first byte that rules a playlist out', () => {
